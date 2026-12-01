@@ -1,7 +1,7 @@
 # MCP
 
 The companion's remote MCP server lets AI chat clients such as Claude work with your
-OpenHEXA workspaces. To add it to a client, see the [README](../README.md#mcp).
+OpenHEXA workspaces. To add it to a client, see the [README](../README.md#the-mcp-server).
 
 ## Access
 
