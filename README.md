@@ -4,10 +4,10 @@ Tools for working with [OpenHEXA](https://www.openhexa.org) workspaces alongside
 explore and analyse data, query the database, write and test pipelines locally,
 investigate runs, and publish datasets, pipelines or webapps.
 
-OpenHEXA Companion is developed independently from `openhexa-app` so it can iterate
-quickly on AI-assisted workflows without adding scope to the core platform. Everything goes
-through OpenHEXA's public GraphQL API using standard workspace tokens — it requires no
-changes to OpenHEXA and respects the exact permissions of your token.
+OpenHEXA Companion is developed separately from `openhexa-app` so it can move fast
+without adding complexity to OpenHEXA itself. It uses the public GraphQL API with
+standard workspace tokens, needs no changes to OpenHEXA, and is limited to what your
+token allows.
 
 ## Contents
 
@@ -26,55 +26,55 @@ changes to OpenHEXA and respects the exact permissions of your token.
 
 | How you work | What to use | Best for |
 | --- | --- | --- |
-| **AI chat client** (Claude on the web or desktop) | [Remote MCP server](#in-claude-and-chat-clients-mcp-server) + `openhexa-mcp` skill | Exploring datasets in full, querying tables, building charts and reports, diagnosing failed runs — with nothing to install locally |
-| **Terminal or coding agent** (Claude Code, Codex, Cursor, shell) | [`hexa` CLI](#in-a-terminal-or-coding-agent-the-hexa-cli) + `openhexa-cli` skill | Full workspace work: finding and publishing data, testing pipelines locally against real workspace data, deploying pipelines and webapps |
+| **AI chat client** (Claude on the web or desktop) | [Remote MCP server](#in-claude-and-chat-clients-mcp-server) + `openhexa-mcp` skill | Exploring datasets, querying tables, building charts and reports, diagnosing failed runs, with nothing to install locally |
+| **Terminal or coding agent** (Claude Code, Codex, shell) | [`hexa` CLI](#in-a-terminal-or-coding-agent-the-hexa-cli) + `openhexa-cli` skill | Finding and publishing data, testing pipelines locally against workspace data, deploying pipelines and webapps |
 | **Python scripts** (outside pipelines) | [`openhexa.companion` library](#in-python-scripts-the-library) | Automating workspace tasks from external scripts or notebooks |
 
 Pipelines themselves still use the [OpenHEXA SDK](https://github.com/BLSQ/openhexa-sdk-python)
-(`openhexa.sdk`). OpenHEXA Companion works alongside it from outside the pipeline.
+(`openhexa.sdk`).
 
-> **Getting a workspace token:** Both the MCP server and the `hexa` CLI authenticate with a
-> workspace token. In OpenHEXA, open your workspace, go to **Pipelines → Create**, and copy
-> the token shown in the CLI tab.
+> **Getting a workspace token:** Both the MCP server and `hexa` use a workspace token.
+> In OpenHEXA, open your workspace, go to **Pipelines → Create**, and copy the token
+> shown in the CLI tab.
 
 ---
 
 ## In Claude and chat clients (MCP server)
 
-The companion MCP server is built for chat clients that include a code-execution sandbox,
-such as Claude. Instead of streaming or truncating dataset rows through the conversation,
-it gives the client temporary links to dataset files so the AI can analyse complete CSV or
-Parquet files directly in Python, cross-check them against database tables, and follow
-workspace documentation.
+The MCP server is built for chat clients with a code sandbox, such as Claude. Instead of
+sending dataset rows through the chat, it gives the client temporary links to dataset
+files so it can analyse full CSV or Parquet files in Python and cross-check them against
+database tables.
 
 What you can ask your AI client to do:
 
 - explore a workspace, read dataset descriptions and changelogs, and analyse complete
-  dataset files in its code sandbox (aggregations, joins, quality checks, charts);
+  dataset files in its code sandbox;
 - inspect database schemas, run read-only SQL queries, and read or save Data Studio
   queries;
-- diagnose failing pipelines by reading run statuses, logs and the exact pipeline version
-  that ran, or trigger a run;
-- draft or update a workspace homepage or dataset description (always with confirmation).
+- diagnose failing pipelines from run statuses, logs and the pipeline code that ran, or
+  trigger a run;
+- draft or update a workspace homepage or dataset description, after asking for
+  confirmation.
 
-It intentionally does not upload files, publish dataset versions or deploy pipeline code —
-use the [`hexa` CLI](#in-a-terminal-or-coding-agent-the-hexa-cli) for that.
+It does not upload files, publish dataset versions or deploy code. Use the
+[`hexa` CLI](#in-a-terminal-or-coding-agent-the-hexa-cli) for that.
 
 ### Setup
 
 1. Add `https://openhexa-companion.fly.dev/mcp` as a remote MCP server in your AI client.
-   *(If you already use OpenHEXA's built-in MCP server, disable it in that client so their
-   overlapping tools don't confuse the model.)*
+   *(If you use OpenHEXA's built-in MCP server, disable it in that client so the two sets
+   of tools don't overlap.)*
 2. Connect, and enter the workspace slug and token for each workspace the client may
    access. You can add or remove workspaces later on the
    [account page](https://openhexa-companion.fly.dev/account).
-3. Allow the client's code sandbox to reach your OpenHEXA storage host —
-   `storage.googleapis.com` for hosted OpenHEXA (plus `extensions.duckdb.org` if using
-   DuckDB on Parquet files; see [Analysing dataset files](docs/mcp.md#analysing-dataset-files)).
+3. Allow the client's code sandbox to reach your OpenHEXA storage host
+   (`storage.googleapis.com` for hosted OpenHEXA, plus `extensions.duckdb.org` if using
+   DuckDB on Parquet; see [Analysing dataset files](docs/mcp.md#analysing-dataset-files)).
 4. Download `openhexa-mcp.zip` from the
    [latest release](https://github.com/yannforget/openhexa-companion/releases/latest) and
-   upload it as a skill in your client. The skill teaches the model how OpenHEXA workspaces
-   are structured and how to investigate data and runs reliably.
+   upload it as a skill in your client. The skill teaches the client how OpenHEXA
+   workspaces work and how to investigate data and runs.
 
 See [MCP](docs/mcp.md) for how access and permissions work, the
 [MCP tool reference](docs/mcp-tools.md) for the full list of tools, and
@@ -83,15 +83,15 @@ See [MCP](docs/mcp.md) for how access and permissions work, the
 <details>
 <summary>How the MCP tools are designed for models</summary>
 
-- Results are typed and include the exact identifiers needed for follow-up calls.
-- Tools are annotated as read-only, creating or destructive, so clients prompt you before
-  making changes.
-- Responses are bounded; when a list or query result is truncated, the response states it
-  explicitly and explains how to fetch the rest.
-- Large files stay out of the context window and flow directly from storage to the
-  client's code sandbox.
-- Domain judgement and multi-step workflows live in the `openhexa-mcp` skill rather than
-  bloating tool descriptions.
+- Results are typed and include the identifiers needed for follow-up calls.
+- Tools are marked as read-only, creating or destructive, so clients ask before making
+  changes.
+- Responses are bounded. When a list or query result is truncated, it says so and
+  explains how to fetch the rest.
+- Large files stay out of the conversation and go straight from storage to the client's
+  code sandbox.
+- Workflows and judgement live in the `openhexa-mcp` skill rather than in tool
+  descriptions.
 
 </details>
 
@@ -99,27 +99,17 @@ See [MCP](docs/mcp.md) for how access and permissions work, the
 
 ## In a terminal or coding agent (the `hexa` CLI)
 
-`hexa` covers day-to-day engineering and data science work from a shell — whether typed by
-you or driven by a coding agent such as Claude Code or Codex. In particular, `hexa local run`
-executes an SDK pipeline on your machine inside the same container image as OpenHEXA,
-against real or locally pulled workspace datasets and connections, while refusing writes to
-the remote workspace by default.
+`hexa` covers day-to-day work from a shell, whether you run it yourself or through a
+coding agent such as Claude Code or Codex. `hexa local run` runs an SDK pipeline on your
+machine in the same container image as OpenHEXA, against real or downloaded workspace
+data, with remote writes blocked by default.
 
 https://github.com/user-attachments/assets/93ffd0a2-ebd8-4da5-a32f-9e7b2a267e93
 
-<details>
-<summary>Screenshots from this session (pipeline run &amp; deployed webapp)</summary>
-<br>
-<p>
-  <img src="docs/images/hexa-cli-pipeline.png" width="49%" alt="Running, verifying, and scheduling a pipeline with hexa" />
-  <img src="docs/images/hexa-cli-webapp.png" width="49%" alt="Interactive static webapp deployed to OpenHEXA" />
-</p>
-</details>
-
 ### Installation
 
-Install `hexa` with [uv](https://docs.astral.sh/uv/) (`uv` automatically fetches an
-isolated Python 3.15 runtime if you don't have one installed):
+Install `hexa` with [uv](https://docs.astral.sh/uv/) (which fetches Python 3.15
+automatically if needed):
 
 ```bash
 uv tool install git+https://github.com/yannforget/openhexa-companion
@@ -137,7 +127,7 @@ OPENHEXA_WORKSPACE=my-workspace
 OPENHEXA_TOKEN=...
 ```
 
-Verify the connection:
+Check the connection:
 
 ```bash
 hexa workspace show
@@ -145,9 +135,9 @@ hexa workspace show
 
 ### Common workflows
 
-Commands follow a consistent `hexa <noun> <verb>` layout across `workspace`, `search`,
-`datasets`, `files`, `database`, `queries`, `connections`, `pipelines`, `runs`, `local` and
-`webapps`. See the [CLI reference](docs/cli.md), or run `hexa <command> --help`.
+Commands follow the `hexa <noun> <verb>` pattern across `workspace`, `search`,
+`datasets`, `files`, `database`, `queries`, `connections`, `pipelines`, `runs`, `local`
+and `webapps`. See the [CLI reference](docs/cli.md), or run `hexa <command> --help`.
 
 **Find, inspect and download data:**
 
@@ -159,8 +149,8 @@ hexa datasets download population --version v4 -o data/
 hexa files download reports/2025/summary.csv
 ```
 
-**Query the workspace database** (`database exec` sets `PG*` variables for any command so
-you never have to copy passwords):
+**Query the workspace database** (`database exec` sets `PG*` variables so you don't have
+to copy passwords):
 
 ```bash
 hexa database tables
@@ -197,14 +187,13 @@ hexa pipelines source import-data --version v7
 hexa webapps publish district-dashboard dist/
 ```
 
-To automate pipeline and webapp deployments from GitHub Actions, see
-[Deploying from CI](docs/ci.md).
+To deploy pipelines and webapps from GitHub Actions, see [Deploying from CI](docs/ci.md).
 
 ### Using `hexa` with coding agents
 
-Coding agents can run `hexa` directly, and pairing it with the
-[`openhexa-cli` skill](skills/openhexa-cli/) teaches the agent OpenHEXA's data model, safe
-local testing with `hexa local run`, and confirmation rules before remote writes.
+Coding agents can use `hexa` directly. Pairing it with the
+[`openhexa-cli` skill](skills/openhexa-cli/) teaches the agent OpenHEXA's data model,
+local testing with `hexa local run`, and when to ask before writing to a workspace.
 
 Download `openhexa-cli.zip` from the
 [latest release](https://github.com/yannforget/openhexa-companion/releases/latest) and
@@ -214,13 +203,13 @@ for Claude Code, or `.agents/skills/openhexa-cli` in a project).
 <details>
 <summary>How <code>hexa</code> is designed for unattended and agent use</summary>
 
-- Predictable `hexa <noun> <verb>` structure with uniform option names across commands.
-- Self-contained `--help` on every command, and actionable error messages that suggest
+- Consistent `hexa <noun> <verb>` layout and option names across commands.
+- Self-contained `--help` on every command, and clear error messages that suggest
   existing slugs or paths when something isn't found.
-- `--json` outputs structured JSON on `stdout` and structured errors on `stderr`.
+- `--json` prints JSON on `stdout` and JSON errors on `stderr`.
 - Distinct exit codes for not found, permission denied and failed runs.
-- Safe defaults without a terminal: destructive commands require `--yes`, files are never
-  overwritten without `--force`, remote writes are blocked in `local run` unless
+- Safe defaults without a terminal: deletes need `--yes`, files are never overwritten
+  without `--force`, remote writes are blocked in `local run` unless
   `--allow-remote-writes` is passed, and secrets stay hidden unless requested.
 
 </details>
@@ -229,8 +218,8 @@ for Claude Code, or `.agents/skills/openhexa-cli` in a project).
 
 ## In Python scripts (the library)
 
-`openhexa.companion` is the Python library underneath both the CLI and the MCP server. Add
-it to a project when you want to script workspace operations from outside a pipeline:
+`openhexa.companion` is the Python library underneath both the CLI and the MCP server.
+Use it when you want to script workspace operations from outside a pipeline:
 
 ```bash
 uv add git+https://github.com/yannforget/openhexa-companion
@@ -247,8 +236,8 @@ with Client("https://app.openhexa.org", "my-workspace", token) as client:
 ```
 
 The client covers datasets, workspace files, the database, saved queries, connections,
-pipelines, runs and webapps. Inside pipeline code running on OpenHEXA, continue to use the
-[OpenHEXA SDK](https://github.com/BLSQ/openhexa-sdk-python).
+pipelines, runs and webapps. Inside pipelines running on OpenHEXA, use the
+[OpenHEXA SDK](https://github.com/BLSQ/openhexa-sdk-python) instead.
 
 ---
 
@@ -260,7 +249,7 @@ uv run pytest -q
 uv run ruff format . && uv run ruff check . && uv run pyrefly check
 ```
 
-Tests run offline by default. `-m workspace` runs tests against the workspace configured in
-`.env`, and `-m container` runs local-pipeline container tests with Docker or Podman.
+Tests run offline by default. `-m workspace` runs tests against the workspace in `.env`,
+and `-m container` runs local-pipeline container tests with Docker or Podman.
 
 See [Architecture](docs/architecture.md) for how the codebase is organised.
