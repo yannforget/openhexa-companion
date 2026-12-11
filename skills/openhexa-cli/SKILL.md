@@ -79,7 +79,7 @@ change data, so confirm the version and parameters first.
 `hexa runs logs`, whose end usually holds the error. Read the code that ran with
 `hexa pipelines source --version` for the run's version, not the latest.
 
-**Publish a webapp** (write). Read [references/webapps.md](references/webapps.md).
+**Build or publish a webapp** (write). Read [references/webapps.md](references/webapps.md).
 
 If `hexa` can't do something, tell the user rather than calling the GraphQL API
 directly.

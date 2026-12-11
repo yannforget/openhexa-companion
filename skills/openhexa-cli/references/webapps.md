@@ -29,26 +29,81 @@ single-page apps: use hash routing.
   they are. Never put sensitive data there, and ask before uploading.
 - OpenHEXA sets `window.OPENHEXA` with `workspaceSlug` and `webappSlug`; read them rather
   than hard-coding slugs.
+- OpenHEXA serves static webapps with `Referrer-Policy: no-referrer`. External services
+  that require a `Referer` header, such as `tile.openstreetmap.org`, reject requests with
+  403; for maps, use vector tiles that accept referrerless requests, such as OpenFreeMap
+  with MapLibre GL.
 
 ## Developing locally
 
-Add the dev bridge to `index.html`, with the instance URL from `.env`:
+Use a bundler such as Vite (`npm`) rather than downloading scripts by hand, with
+`base: "./"` so asset paths work locally and on the webapp's subdomain.
 
-```html
-<script src="OPENHEXA_URL/webapps/dev.js"
-        data-workspace-slug="WORKSPACE" data-webapp-slug="WEBAPP"></script>
+To test without an OpenHEXA browser login, let Vite's dev server inject `window.OPENHEXA`,
+set `Referrer-Policy: no-referrer` and proxy `/graphql/` with the token from `.env`:
+
+```js
+// vite.config.js — set envDir to the directory holding .env (e.g. "." or "..").
+import { defineConfig, loadEnv } from "vite";
+
+export default defineConfig(({ mode }) => {
+  // "" loads non-VITE_ variables in Node only; VITE_* would expose secrets in the bundle.
+  const env = loadEnv(mode, "..", "");
+  const context = {
+    workspaceSlug: env.OPENHEXA_WORKSPACE,
+    webappSlug: "local-dev",
+    isPublic: false,
+    url: env.OPENHEXA_URL,
+  };
+  return {
+    base: "./",
+    plugins: [
+      {
+        name: "openhexa-context",
+        transformIndexHtml(html, ctx) {
+          if (!ctx.server) return html;
+          return html.replace(
+            "<head>",
+            `<head><script>window.OPENHEXA=Object.freeze(${JSON.stringify(context)});</script>`,
+          );
+        },
+      },
+    ],
+    server: {
+      headers: { "Referrer-Policy": "no-referrer" },
+      proxy: {
+        "/graphql/": {
+          target: env.OPENHEXA_URL,
+          changeOrigin: true,
+          headers: { Authorization: `Bearer ${env.OPENHEXA_TOKEN}` },
+        },
+      },
+    },
+  };
+});
 ```
 
-It only acts on `localhost` and `file://` pages, so it can stay in the published app.
-The user clicks **Connect** and approves in the browser, then `/graphql/` calls reach the
-real workspace with the webapp's scopes. The webapp must exist first, so create it
-before connecting. Calls are real, including those that change data.
+- Leave `dev.js` out when using this proxy: on `localhost`, `dev.js` intercepts
+  `fetch("/graphql/")` and waits for a manual login click.
+- The main `/graphql/` endpoint doesn't enforce `--scope`, so check the scope table at
+  <https://docs.openhexa.com/static-webapps/> before choosing query entry points. Because
+  the proxy uses the real workspace token, write mutations change the real workspace.
+- Alternatively, when a signed-in person is testing an existing webapp in their own
+  browser and wants OpenHEXA to check its scopes, include
+  `<script src="OPENHEXA_URL/webapps/dev.js" data-workspace-slug="WORKSPACE" data-webapp-slug="WEBAPP"></script>`
+  without the proxy; it is inert outside `localhost` and `file://`.
+
+Before creating or publishing, open the running dev server in a browser (with a tool such
+as `agent-browser` when working unattended): check console and network errors, and inspect
+a screenshot to confirm that real data loaded, maps and charts rendered, and the layout is
+clear. Private webapps redirect unauthenticated browsers to OpenHEXA's login page once
+deployed, so local preview is where an agent can inspect the rendered app.
 
 ## Publishing
 
-`hexa webapps create` and `hexa webapps publish` send the whole directory except hidden
-files, `node_modules` and `__pycache__`, and the new version is served at once. Publish
-only the build output, without source maps or data the viewers shouldn't get.
-`publish` replaces the files of the previous version; `hexa webapps update --version`
-serves an earlier one. After publishing, open the app's URL to check it, and report what
-was checked in a browser separately from what the command reported.
+Build first (`npm run build`) and pass only the build output directory (such as `dist/`)
+to `hexa webapps create` or `hexa webapps publish`, without source maps or data viewers
+shouldn't get. Both commands upload the whole directory except hidden files, `node_modules`
+and `__pycache__`, and the new version is live at once (`hexa webapps update --version`
+rolls back to an earlier one). Report what was verified locally separately from the
+deployed URL.
