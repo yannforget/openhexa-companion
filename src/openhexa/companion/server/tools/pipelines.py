@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field, JsonValue
 from openhexa.companion import Client, Pipeline, PipelineVersion, Run, RunDetails, SourceFile
 from openhexa.companion._util import format_options
 from openhexa.companion.runs import RunStatus
+from openhexa.companion.server.policy import Capability
 from openhexa.companion.server.tools._access import Access
 from openhexa.companion.server.tools._shared import (
     CREATE,
@@ -494,7 +495,7 @@ def register_writes(server: MCPServer, access: Access) -> None:
             )
             return client.runs.start(selected, parameters), _secret_codes(selected)
 
-        run, secrets = await access.run(workspace, start)
+        run, secrets = await access.run(workspace, start, capability=Capability.PIPELINE_RUN)
         return _run_change(workspace, run, secrets)
 
     @server.tool(
@@ -512,7 +513,7 @@ def register_writes(server: MCPServer, access: Access) -> None:
             stopped = client.runs.stop(run)
             return stopped, _run_secret_codes(client, stopped)
 
-        stopped, secrets = await access.run(workspace, stop)
+        stopped, secrets = await access.run(workspace, stop, capability=Capability.PIPELINE_RUN)
         return _run_change(workspace, stopped, secrets)
 
 

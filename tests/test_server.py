@@ -2,7 +2,6 @@
 
 import base64
 import hashlib
-import html
 import io
 import json
 import re
@@ -13,7 +12,7 @@ from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import httpx2
 import pytest
@@ -403,22 +402,26 @@ async def authorize(http: httpx2.AsyncClient, client: Registration) -> tuple[str
 
 
 async def submit_connect(
-    http: httpx2.AsyncClient, connect_url: str, workspaces: list[tuple[str, str]]
+    http: httpx2.AsyncClient,
+    connect_url: str,
+    workspaces: list[tuple[str, str]],
+    *,
+    preset: str = "builder",
 ) -> httpx2.Response:
-    """Load the connect page and submit it with `(slug, token)` rows."""
-    page = await http.get(connect_url)
-    assert page.status_code == 200, page.text
-    fields = dict(re.findall(r'name="(request|csrf)" value="([^"]*)"', page.text))
-    form = [
-        ("request", fields["request"]),
-        ("csrf", fields["csrf"]),
-        ("action", "connect"),
-        *[pair for slug, token in workspaces for pair in (("slug", slug), ("token", token))],
-    ]
+    """Fetch pending connect info and submit `(slug, token)` rows to `/api/connect`."""
+    request_id = parse_qs(urlsplit(connect_url).query)["request"][0]
+    info = await http.get("/api/connect", params={"request": request_id})
+    assert info.status_code == 200, info.text
     return await http.post(
-        "/connect",
-        content=urlencode(form),
-        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        "/api/connect",
+        headers={"Origin": PUBLIC_URL},
+        json={
+            "request": request_id,
+            "action": "connect",
+            "workspaces": [
+                {"slug": slug, "token": token, "preset": preset} for slug, token in workspaces
+            ],
+        },
     )
 
 
@@ -439,14 +442,17 @@ async def exchange(
 
 
 async def connect(
-    http: httpx2.AsyncClient, workspaces: list[tuple[str, str]]
+    http: httpx2.AsyncClient,
+    workspaces: list[tuple[str, str]],
+    *,
+    preset: str = "builder",
 ) -> tuple[Registration, dict[str, Any]]:
     """Run the whole authorization flow and return the client and its tokens."""
     client = await register(http)
     connect_url, verifier = await authorize(http, client)
-    response = await submit_connect(http, connect_url, workspaces)
-    assert response.status_code == 303, response.text
-    query = parse_qs(urlsplit(response.headers["location"]).query)
+    response = await submit_connect(http, connect_url, workspaces, preset=preset)
+    assert response.status_code == 200, response.text
+    query = parse_qs(urlsplit(response.json()["redirect_url"]).query)
     metadata = (await http.get("/.well-known/oauth-authorization-server")).json()
     assert query["iss"] == [metadata["issuer"]]
     assert query["state"] == ["xyz"]
@@ -537,7 +543,7 @@ async def test_reused_code_revokes_the_grant():
         client = await register(service.http)
         connect_url, verifier = await authorize(service.http, client)
         response = await submit_connect(service.http, connect_url, [("cases", "alice-cases")])
-        code = parse_qs(urlsplit(response.headers["location"]).query)["code"][0]
+        code = parse_qs(urlsplit(response.json()["redirect_url"]).query)["code"][0]
 
         first = await exchange(service.http, client, code, verifier)
         second = await exchange(service.http, client, code, verifier)
@@ -553,7 +559,7 @@ async def test_wrong_pkce_verifier_is_rejected():
         client = await register(service.http)
         connect_url, _verifier = await authorize(service.http, client)
         response = await submit_connect(service.http, connect_url, [("cases", "alice-cases")])
-        code = parse_qs(urlsplit(response.headers["location"]).query)["code"][0]
+        code = parse_qs(urlsplit(response.json()["redirect_url"]).query)["code"][0]
 
         result = await exchange(service.http, client, code, secrets.token_urlsafe(32))
 
@@ -561,44 +567,44 @@ async def test_wrong_pkce_verifier_is_rejected():
 
 
 @pytest.mark.anyio
-async def test_connect_page_rejects_bad_submissions():
+async def test_connect_api_rejects_bad_submissions():
     async with running_service() as service:
         client = await register(service.http)
         connect_url, _verifier = await authorize(service.http, client)
         request_id = parse_qs(urlsplit(connect_url).query)["request"][0]
 
-        unknown = await service.http.get("/connect?request=unknown")
-        forged = await service.http.post(
-            "/connect",
-            data={"request": request_id, "csrf": "1.forged", "slug": "cases", "token": "x"},
+        unknown = await service.http.get("/api/connect", params={"request": "unknown"})
+        cross_origin = await service.http.post(
+            "/api/connect",
+            headers={"Origin": "https://evil.test"},
+            json={"request": request_id, "action": "connect", "workspaces": []},
         )
         mixed = await submit_connect(
             service.http, connect_url, [("cases", "alice-cases"), ("stock", "bob-stock")]
         )
         wrong = await submit_connect(service.http, connect_url, [("stock", "alice-cases")])
+        spa = await service.http.get("/connect?request=unknown")
 
         assert unknown.status_code == 404
-        assert forged.status_code == 400
-        assert "belongs to another OpenHEXA user" in mixed.text
-        assert "Workspace 'stock' not found" in html.unescape(wrong.text)
+        assert cross_origin.status_code == 403
+        assert mixed.status_code == 400
+        assert "belongs to another OpenHEXA user" in mixed.json()["error"]
+        assert wrong.status_code == 400
+        assert "Workspace 'stock' not found" in wrong.json()["error"]
         assert "alice-cases" not in mixed.text + wrong.text
-        assert unknown.headers["X-Frame-Options"] == "DENY"
-        assert "script-src 'self';" in unknown.headers["Content-Security-Policy"]
+        assert spa.headers["X-Frame-Options"] == "DENY"
+        assert "script-src 'self';" in spa.headers["Content-Security-Policy"]
 
 
 @pytest.mark.anyio
-async def test_pages_serve_their_static_files():
+async def test_spa_serves_built_frontend_assets():
     async with running_service() as service:
-        page = await service.http.get("/connect?request=unknown")
-        paths = re.findall(r'(?:href|src)="(/static/[^"?]+)', page.text)
-        responses = [await service.http.get(path) for path in paths]
+        page = await service.http.get("/account")
+        assert page.status_code == 200, page.text
+        assets = re.findall(r'(?:href|src)="(/[^"?]+)"', page.text)
+        responses = [await service.http.get(path) for path in assets]
 
-    assert sorted(paths) == [
-        "/static/favicon.png",
-        "/static/logo.svg",
-        "/static/pages.js",
-        "/static/style.css",
-    ]
+    assert assets
     assert all(response.status_code == 200 for response in responses)
 
 
@@ -719,93 +725,158 @@ async def test_pipeline_source_is_read_by_file():
 
 
 @pytest.mark.anyio
-async def test_account_page_explains_how_to_connect():
+async def test_account_api_exposes_config_and_redirects_root():
     async with running_service() as service:
         home = await service.http.get("/")
-        page = await service.http.get("/account")
+        account = await service.http.get("/api/account")
 
     assert home.status_code == 307
     assert home.headers["Location"] == f"{PUBLIC_URL}/account"
-    assert f"{PUBLIC_URL}/mcp" in page.text
-    assert "storage.googleapis.com" in page.text
-
-
-async def account_form(http: httpx2.AsyncClient, *fields: tuple[str, str]) -> httpx2.Response:
-    """Load the account page and submit a form of it with `fields` and its CSRF token."""
-    page = await http.get("/account")
-    csrf = re.search(r'name="csrf" value="([^"]*)"', page.text)
-    assert csrf, page.text
-    return await http.post(
-        "/account",
-        content=urlencode([("csrf", csrf[1]), *fields]),
-        headers={"Content-Type": "application/x-www-form-urlencoded"},
-    )
-
-
-async def access_state(http: httpx2.AsyncClient) -> tuple[list[str], dict[str, bool]]:
-    """The grant IDs of the account page, newest first, and its access checkboxes."""
-    page = await http.get("/account")
-    grants = list(dict.fromkeys(re.findall(r'name="grant" value="([^"]*)"', page.text)))
-    boxes = re.findall(r'name="access" value="([^"]*)"[^>]*?( checked)?>', page.text)
-    return grants, {value: bool(checked) for value, checked in boxes}
+    assert account.status_code == 200
+    body = account.json()
+    assert body["config"]["mcp_url"] == f"{PUBLIC_URL}/mcp"
+    assert body["session"] is None
+    assert [p["id"] for p in body["presets"]] == ["read_only", "builder", "full"]
 
 
 @pytest.mark.anyio
-async def test_account_page_manages_access():
+async def test_cli_session_tools_and_account_revocation():
+    async with running_service() as service:
+        _client, tokens = await connect(service.http, [("cases", "alice-cases")])
+        http = service.http
+        origin = {"Origin": PUBLIC_URL}
+
+        async with mcp_session(service, tokens["access_token"]) as mcp:
+            read_sess = await mcp.call_tool("openhexa_create_cli_session", {"workspace": "cases"})
+            write_sess = await mcp.call_tool(
+                "openhexa_request_cli_write_session",
+                {
+                    "workspace": "cases",
+                    "capabilities": ["data_publish"],
+                    "reason": "Publish dataset",
+                },
+            )
+            blocked_sess = await mcp.call_tool(
+                "openhexa_request_cli_write_session",
+                {
+                    "workspace": "cases",
+                    "capabilities": ["delete"],
+                    "reason": "Delete dataset",
+                },
+            )
+
+        assert not read_sess.is_error, text(read_sess)
+        assert not write_sess.is_error, text(write_sess)
+        assert blocked_sess.is_error
+        assert "delete" in text(blocked_sess)
+
+        cli_token = read_sess.structured_content["token"]
+        cli_session_id = read_sess.structured_content["session_id"]
+        proxied = await http.post(
+            "/graphql/",
+            headers={"Authorization": f"Bearer {cli_token}"},
+            json={
+                "query": "query ($workspace: String!) { workspace(slug: $workspace) { slug } }",
+                "variables": {"workspace": "cases"},
+            },
+        )
+        assert proxied.status_code == 200
+        assert proxied.json()["data"]["workspace"]["slug"] == "cases"
+
+        signed_in = await http.post(
+            "/api/account/workspaces",
+            headers=origin,
+            json={"slug": "cases", "token": "alice-cases"},
+        )
+        assert len(signed_in.json()["cli_sessions"]) == 2
+        revoked = await http.delete(f"/api/account/cli-sessions/{cli_session_id}", headers=origin)
+        assert revoked.status_code == 200
+        assert len(revoked.json()["cli_sessions"]) == 1
+        after_revoke = await http.post(
+            "/graphql/",
+            headers={"Authorization": f"Bearer {cli_token}"},
+            json={"query": 'query { workspace(slug: "cases") { slug } }'},
+        )
+        assert after_revoke.status_code == 401
+
+
+@pytest.mark.anyio
+async def test_account_api_manages_presets_and_isolation():
     async with running_service() as service:
         _client, tokens = await connect(service.http, [("cases", "alice-cases")])
         _other, other_tokens = await connect(service.http, [("cases", "alice-cases")])
         http = service.http
+        origin = {"Origin": PUBLIC_URL}
 
-        forged = await http.post("/account", data={"csrf": "1.forged", "action": "logout"})
-        signed_out = await account_form(http, ("action", "forget"), ("slug", "cases"))
-        await account_form(http, ("action", "enter"), ("slug", "stock"), ("token", "alice-stock"))
-        (newest, oldest), boxes = await access_state(http)
-        # Give the oldest client `stock` instead of `cases`.
-        await account_form(
-            http,
-            ("action", "save"),
-            *[("grant", grant) for grant in (newest, oldest)],
-            *[("slug", slug) for slug in ("cases", "stock")],
-            ("access", f"{newest}:cases"),
-            ("access", f"{oldest}:stock"),
+        # Completing /connect already signed the browser in as Alice.
+        assert (await http.get("/api/account")).json()["session"] == {
+            "user_email": "alice@example.org"
+        }
+        http.cookies.clear()
+
+        cross_origin = await http.post(
+            "/api/account/logout", headers={"Origin": "https://evil.test"}
         )
+        signed_out = await http.delete("/api/account/workspaces/cases", headers=origin)
+        assert cross_origin.status_code == 403
+        assert signed_out.status_code == 401
+
+        signed_in = await http.post(
+            "/api/account/workspaces",
+            headers=origin,
+            json={"slug": "stock", "token": "alice-stock"},
+        )
+        state = signed_in.json()
+        assert state["session"] == {"user_email": "alice@example.org"}
+        newest, oldest = [g["id"] for g in state["grants"]]
+        assert state["grants"][0]["workspaces"] == {"cases": "builder"}
+
+        # Give the oldest client `stock` (read_only) instead of `cases`.
+        updated = await http.put(
+            f"/api/account/grants/{oldest}/workspaces",
+            headers=origin,
+            json={"workspaces": {"cases": None, "stock": "read_only"}},
+        )
+        assert updated.status_code == 200
         async with mcp_session(service, tokens["access_token"]) as mcp:
             listed = await mcp.call_tool("openhexa_list_workspaces", {})
-        await account_form(http, ("action", "forget"), ("slug", "stock"))
-        await account_form(http, ("action", "disconnect"), ("grant", newest))
+            denied = await mcp.call_tool(
+                "openhexa_update_workspace_homepage",
+                {"workspace": "stock", "homepage": "# Blocked"},
+            )
+        assert [ws["workspace"] for ws in listed.structured_content["workspaces"]] == ["stock"]
+        assert listed.structured_content["workspaces"][0]["preset"] == "read_only"
+        assert denied.is_error
+        assert "docs_write" in text(denied)
+
+        # Forget `stock` and disconnect `newest`
+        await http.delete("/api/account/workspaces/stock", headers=origin)
+        await http.delete(f"/api/account/grants/{newest}", headers=origin)
         async with mcp_session(service, tokens["access_token"]) as mcp:
             forgotten = await mcp.call_tool("openhexa_list_workspaces", {})
-
-        # Bob's token signs the browser in as Bob, who cannot touch Alice's grants.
-        await account_form(http, ("action", "enter"), ("slug", "stock"), ("token", "bob-stock"))
-        bob_page = await http.get("/account")
-        await account_form(http, ("action", "disconnect"), ("grant", oldest))
-        await account_form(http, ("action", "logout"))
-
-        assert forged.status_code == 400
-        assert signed_out.status_code == 400
-        assert boxes == {
-            f"{newest}:cases": True,
-            f"{newest}:stock": False,
-            f"{oldest}:cases": True,
-            f"{oldest}:stock": False,
-        }
-        assert [ws["workspace"] for ws in listed.structured_content["workspaces"]] == ["stock"]
         assert forgotten.structured_content["workspaces"] == []
         assert await mcp_status(service, other_tokens["access_token"]) == 401
-        assert "bob@example.org" in bob_page.text
-        assert oldest not in bob_page.text
+
+        # Bob's token signs the browser in as Bob, who cannot see or touch Alice's grants.
+        bob = await http.post(
+            "/api/account/workspaces",
+            headers=origin,
+            json={"slug": "stock", "token": "bob-stock"},
+        )
+        assert bob.json()["session"] == {"user_email": "bob@example.org"}
+        assert bob.json()["grants"] == []
+        assert "alice-stock" not in bob.text
+        await http.delete(f"/api/account/grants/{oldest}", headers=origin)
         assert await mcp_status(service, tokens["access_token"]) == 200
-        assert "Signed in" not in (await http.get("/account")).text
-        assert "alice-stock" not in bob_page.text
-        assert bob_page.headers["X-Frame-Options"] == "DENY"
+
+        out = await http.post("/api/account/logout", headers=origin)
+        assert out.json()["session"] is None
 
 
 @pytest.mark.anyio
 async def test_write_tools():
     async with running_service() as service:
-        _client, tokens = await connect(service.http, [("cases", "alice-cases")])
+        _client, tokens = await connect(service.http, [("cases", "alice-cases")], preset="full")
         async with mcp_session(service, tokens["access_token"]) as mcp:
             homepage = await mcp.call_tool(
                 "openhexa_update_workspace_homepage",

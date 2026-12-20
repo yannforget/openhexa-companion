@@ -1,0 +1,311 @@
+"""Tests for the policy model, GraphQL proxy allowlist, ownership checks and CLI sessions."""
+
+import importlib
+import json
+import pkgutil
+from collections.abc import Callable
+from typing import Any
+
+import httpx2
+import pytest
+from graphql import FieldNode, OperationDefinitionNode, OperationType, parse
+from starlette.applications import Starlette
+
+import openhexa.companion as companion_pkg
+from openhexa.companion.server.config import Config
+from openhexa.companion.server.policy import Capability, Preset, preset_capabilities
+from openhexa.companion.server.proxy import GraphQLProxy
+from openhexa.companion.server.proxy.rules import (
+    BLOCKED_LIBRARY_FIELDS,
+    MUTATION_RULES,
+    QUERY_RULES,
+)
+from openhexa.companion.server.store import NewWorkspace, Store
+
+SECRET_KEY = "test-secret-key-at-least-thirty-two-characters"
+
+
+def _setup_store(
+    preset: Preset = Preset.BUILDER,
+    *,
+    session_caps: frozenset[Capability] | None = None,
+) -> tuple[Config, Store, str, str]:
+    config = Config(
+        public_url="https://companion.test",
+        openhexa_url="https://openhexa.test",
+        secret_key=SECRET_KEY,
+        database=":memory:",
+    )
+    store = Store(":memory:", config.fernet_key())
+    store.oauth.save_client("c1", '{"client_id": "c1", "client_name": "Claude"}')
+    req_id = store.oauth.create_pending("c1", "{}")
+    code = store.oauth.complete_pending(
+        req_id,
+        user_id="u1",
+        user_email="alice@example.org",
+        workspaces=[NewWorkspace("ws-a", "Workspace A", "real-openhexa-token")],
+        capabilities={"ws-a": preset_capabilities(preset)},
+    )
+    assert code is not None
+    loaded = store.oauth.get_code(code)
+    assert loaded is not None
+    issued = store.cli_sessions.create(
+        grant_id=loaded.grant_id,
+        workspace="ws-a",
+        capabilities=session_caps or frozenset({Capability.READ}),
+        lifetime=600,
+    )
+    return config, store, loaded.grant_id, issued.token
+
+
+def _make_proxy(
+    upstream_handler: Callable[[dict[str, Any]], dict[str, Any]],
+    *,
+    preset: Preset = Preset.BUILDER,
+    session_caps: frozenset[Capability] | None = None,
+    max_body_bytes: int = 25 * 1024 * 1024,
+) -> tuple[Store, str, str, httpx2.AsyncClient]:
+    config, store, grant_id, token = _setup_store(preset=preset, session_caps=session_caps)
+
+    def handle_upstream(request: httpx2.Request) -> httpx2.Response:
+        assert request.headers["Authorization"] == "Bearer real-openhexa-token"
+        body = upstream_handler(json.loads(request.read()))
+        return httpx2.Response(200, json=body)
+
+    proxy = GraphQLProxy(
+        config,
+        store,
+        httpx2.MockTransport(handle_upstream),
+        max_body_bytes=max_body_bytes,
+    )
+    app = Starlette(routes=proxy.routes())
+    client = httpx2.AsyncClient(
+        base_url="https://companion.test",
+        transport=httpx2.ASGITransport(app=app),
+    )
+    return store, grant_id, token, client
+
+
+def test_every_library_graphql_operation_is_covered_by_proxy_rules():
+    """Keep `proxy/rules.py` in sync with every query and mutation sent by the library."""
+    missing: list[str] = []
+    for modinfo in pkgutil.iter_modules(companion_pkg.__path__):
+        if modinfo.ispkg or modinfo.name.startswith("_"):
+            continue
+        module = importlib.import_module(f"openhexa.companion.{modinfo.name}")
+        for attr, value in vars(module).items():
+            if not isinstance(value, str) or not attr.endswith(("_QUERY", "_MUTATION")):
+                continue
+            doc = parse(value)
+            for defn in doc.definitions:
+                if not isinstance(defn, OperationDefinitionNode):
+                    continue
+                rules = QUERY_RULES if defn.operation == OperationType.QUERY else MUTATION_RULES
+                for sel in defn.selection_set.selections:
+                    if (
+                        isinstance(sel, FieldNode)
+                        and sel.name.value not in rules
+                        and sel.name.value not in BLOCKED_LIBRARY_FIELDS
+                    ):
+                        missing.append(
+                            f"{modinfo.name}.{attr}:{defn.operation.value}:{sel.name.value}"
+                        )
+    assert missing == [], f"Library GraphQL operations missing from proxy/rules.py: {missing}"
+
+
+@pytest.mark.anyio
+async def test_proxy_scrubs_config_and_blocks_secrets_and_graph_escapes():
+    def upstream(body: dict[str, Any]) -> dict[str, Any]:
+        query = body["query"]
+        if "pipelineByCode" in query:
+            return {
+                "data": {
+                    "pipelineByCode": {
+                        "currentVersion": {"id": "v1", "config": {"api_key": "secret-val"}}
+                    }
+                }
+            }
+        if "datasetLinkBySlug" in query:
+            return {"data": {"datasetLinkBySlug": {"dataset": {"workspace": {"slug": "ws-a"}}}}}
+        return {
+            "data": {
+                "workspace": {
+                    "slug": "ws-a",
+                    "name": "Workspace A",
+                    "configuration": {"API_SECRET": "top-secret"},
+                }
+            }
+        }
+
+    store, _grant, token, client = _make_proxy(upstream, preset=Preset.BUILDER)
+    headers = {"Authorization": f"Bearer {token}"}
+    async with client:
+        # Allowed read: `configuration` and `config` are always wiped to None
+        ok = await client.post(
+            "/graphql/",
+            headers=headers,
+            json={"query": 'query { workspace(slug: "ws-a") { slug name configuration } }'},
+        )
+        assert ok.status_code == 200
+        assert ok.json()["data"]["workspace"]["configuration"] is None
+
+        pipe_query = (
+            'query { pipelineByCode(workspaceSlug: "ws-a", code: "etl") '
+            "{ currentVersion { id config } } }"
+        )
+        pipe = await client.post("/graphql/", headers=headers, json={"query": pipe_query})
+        assert pipe.status_code == 200
+        assert pipe.json()["data"]["pipelineByCode"]["currentVersion"]["config"] is None
+
+        # Nested workspace { slug } is allowed
+        link_ok = (
+            'query { datasetLinkBySlug(workspaceSlug: "ws-a", datasetSlug: "ds") '
+            "{ dataset { workspace { slug } } } }"
+        )
+        assert (
+            await client.post("/graphql/", headers=headers, json={"query": link_ok})
+        ).status_code == 200
+
+        # Blocked: cross-workspace, graph escapes, secrets, aliased scrubs, introspection
+        blocked_queries = [
+            'query { workspace(slug: "ws-b") { slug } }',
+            'query { workspace(slug: "ws-a") { organization { workspaces { items { slug } } } } }',
+            (
+                'query { datasetLinkBySlug(workspaceSlug: "ws-a", datasetSlug: "ds") '
+                "{ dataset { workspace { name } } } }"
+            ),
+            (
+                'query { webapp(workspaceSlug: "ws-a", slug: "app") '
+                "{ workspace { database { credentials { password } } } } }"
+            ),
+            'query { workspace(slug: "ws-a") { database { credentials { password } } } }',
+            'query { workspace(slug: "ws-a") { connections { slug } } }',
+            'query { connectionBySlug(workspaceSlug: "ws-a", connectionSlug: "dhis2") { slug } }',
+            'query { pipelines(workspaceSlug: "ws-a") { items { webhookUrl } } }',
+            (
+                'query { pipelineByCode(workspaceSlug: "ws-a", code: "etl") '
+                "{ currentVersion { x: config } } }"
+            ),
+            'query { workspace(slug: "ws-a") { env: configuration } }',
+            'mutation { createDataset(input: {workspaceSlug: "ws-a", name: "X"}) { success } }',
+            "query { __schema { types { name } } }",
+        ]
+        for query in blocked_queries:
+            res = await client.post("/graphql/", headers=headers, json={"query": query})
+            assert res.status_code == 403, f"Expected 403 for: {query}"
+            assert res.json()["errors"][0]["extensions"]["code"] == "FORBIDDEN"
+    store.close()
+
+
+@pytest.mark.anyio
+async def test_proxy_enforces_ownership_public_gates_token_leak_and_live_revocation():
+    def upstream(body: dict[str, Any]) -> dict[str, Any]:
+        query = body["query"]
+        if "ProxyDatasetOwner" in query:
+            owner = "ws-a" if body["variables"]["id"] == "ds-own" else "ws-other"
+            return {"data": {"dataset": {"workspace": {"slug": owner}}}}
+        if "createDatasetVersion" in query:
+            return {"data": {"createDatasetVersion": {"success": True, "errors": []}}}
+        if "updateDataset" in query:
+            return {"data": {"updateDataset": {"success": True, "errors": []}}}
+        if "prepareObjectUpload" in query:
+            return {"data": {"prepareObjectUpload": {"success": True, "errors": []}}}
+        if "createWebapp" in query:
+            return {"data": {"createWebapp": {"success": True, "errors": []}}}
+        return {"data": {}}
+
+    caps = frozenset(
+        {
+            Capability.READ,
+            Capability.DOCS_WRITE,
+            Capability.DATA_PUBLISH,
+            Capability.WEBAPP_PUBLISH,
+        }
+    )
+    store, grant_id, token, client = _make_proxy(upstream, preset=Preset.BUILDER, session_caps=caps)
+    headers = {"Authorization": f"Bearer {token}"}
+    async with client:
+        # Owned dataset mutation succeeds; foreign dataset mutation is blocked
+        own_mut = (
+            'mutation { createDatasetVersion(input: {datasetId: "ds-own", name: "v1"}) '
+            "{ success } }"
+        )
+        foreign_mut = (
+            'mutation { createDatasetVersion(input: {datasetId: "ds-other", name: "v1"}) '
+            "{ success } }"
+        )
+        assert (
+            await client.post("/graphql/", headers=headers, json={"query": own_mut})
+        ).status_code == 200
+        assert (
+            await client.post("/graphql/", headers=headers, json={"query": foreign_mut})
+        ).status_code == 403
+
+        # Public gates: public/ upload, isPublic webapp, dataset visibility=PUBLIC all blocked
+        pub_file = (
+            'mutation { prepareObjectUpload(input: {workspaceSlug: "ws-a", '
+            'objectKey: "public/leak.csv"}) { success } }'
+        )
+        priv_file = (
+            'mutation { prepareObjectUpload(input: {workspaceSlug: "ws-a", '
+            'objectKey: "reports/ok.csv"}) { success } }'
+        )
+        pub_app = (
+            'mutation { createWebapp(input: {workspaceSlug: "ws-a", name: "App", '
+            "isPublic: true, source: {static: []}}) { success } }"
+        )
+        pub_ds = (
+            'mutation { updateDataset(input: {datasetId: "ds-own", visibility: PUBLIC}) '
+            "{ success } }"
+        )
+        leak_app = (
+            'mutation { createWebapp(input: {workspaceSlug: "ws-a", name: "App", '
+            'source: {static: [{path: "app.js", content: "const t = \\"hcs_abc123\\";", '
+            "encoding: TEXT}]}}) { success } }"
+        )
+        assert (
+            await client.post("/graphql/", headers=headers, json={"query": pub_file})
+        ).status_code == 403
+        assert (
+            await client.post("/graphql/", headers=headers, json={"query": priv_file})
+        ).status_code == 200
+        assert (
+            await client.post("/graphql/", headers=headers, json={"query": pub_app})
+        ).status_code == 403
+        assert (
+            await client.post("/graphql/", headers=headers, json={"query": pub_ds})
+        ).status_code == 403
+        assert (
+            await client.post("/graphql/", headers=headers, json={"query": leak_app})
+        ).status_code == 403
+
+        # Live ceiling downgrade takes effect immediately on the active CLI session
+        store.grants.set_grant_workspaces(
+            "u1", [grant_id], ["ws-a"], {(grant_id, "ws-a"): preset_capabilities(Preset.READ_ONLY)}
+        )
+        assert (
+            await client.post("/graphql/", headers=headers, json={"query": priv_file})
+        ).status_code == 403
+
+        # Live revocation invalidates token immediately (401)
+        assert store.cli_sessions.revoke_all_for_user("u1") == 1
+        after_revoke = await client.post(
+            "/graphql/",
+            headers=headers,
+            json={"query": 'query { workspace(slug: "ws-a") { slug } }'},
+        )
+        assert after_revoke.status_code == 401
+    store.close()
+
+
+@pytest.mark.anyio
+async def test_proxy_rejects_oversized_request_with_413():
+    store, _grant, token, client = _make_proxy(lambda _b: {"data": {}}, max_body_bytes=64)
+    async with client:
+        response = await client.post(
+            "/graphql/",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"query": "query { me { user { id } } }" + " " * 100},
+        )
+        assert response.status_code == 413
+    store.close()

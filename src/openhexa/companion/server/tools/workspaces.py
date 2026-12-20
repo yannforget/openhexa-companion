@@ -6,6 +6,7 @@ from mcp.server.mcpserver import MCPServer
 from pydantic import BaseModel, Field
 
 from openhexa.companion import Workspace
+from openhexa.companion.server.policy import Capability, preset_for
 from openhexa.companion.server.tools._access import Access
 from openhexa.companion.server.tools._shared import DESTRUCTIVE, READ_ONLY, WorkspaceArg
 
@@ -14,6 +15,12 @@ class WorkspaceSummary(BaseModel):
     workspace: str = Field(description="Slug identifying the workspace in other tools.")
     name: str = Field(description="Display name of the workspace.")
     token_rejected: bool = Field(description="OpenHEXA rejected the stored token on its last use.")
+    preset: str | None = Field(
+        description="Permission preset configured on the account page, if any."
+    )
+    capabilities: list[str] = Field(
+        description="Capabilities allowed on this workspace for this client."
+    )
 
 
 class WorkspaceList(BaseModel):
@@ -43,7 +50,13 @@ def register(server: MCPServer, access: Access) -> None:
         """
         return WorkspaceList(
             workspaces=[
-                WorkspaceSummary(workspace=ws.slug, name=ws.name, token_rejected=ws.token_rejected)
+                WorkspaceSummary(
+                    workspace=ws.slug,
+                    name=ws.name,
+                    token_rejected=ws.token_rejected,
+                    preset=preset.value if (preset := preset_for(ws.capabilities)) else None,
+                    capabilities=sorted(cap.value for cap in ws.capabilities),
+                )
                 for ws in await access.workspaces()
             ]
         )
@@ -58,7 +71,9 @@ def register(server: MCPServer, access: Access) -> None:
 
         The homepage is Markdown written by workspace members, often describing the
         workspace's purpose, data sources and conventions; it is empty if they wrote
-        none. docker_image is null when pipelines and notebooks use the default image.
+        none. Workspace files referenced in the homepage (such as docs/index.md) are
+        read with `hexa files` using openhexa_create_cli_session. docker_image is null
+        when pipelines and notebooks use the default image.
         """
         return _details(await access.run(workspace, lambda client: client.get_workspace()))
 
@@ -82,7 +97,11 @@ def register_writes(server: MCPServer, access: Access) -> None:
         it. Only workspace editors and admins may change the homepage.
         """
         return _details(
-            await access.run(workspace, lambda client: client.update_homepage(homepage))
+            await access.run(
+                workspace,
+                lambda client: client.update_homepage(homepage),
+                capability=Capability.DOCS_WRITE,
+            )
         )
 
 

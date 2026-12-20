@@ -7,7 +7,7 @@ also accepts `--json` and `--help`. See the [README](../README.md#the-hexa-cli) 
 install and configure `hexa`.
 
 - [`hexa connections`](#hexa-connections): Read the connections of the workspace.
-- [`hexa database`](#hexa-database): Read the tables and credentials of the workspace database.
+- [`hexa database`](#hexa-database): Inspect and query the workspace PostgreSQL database.
 - [`hexa datasets`](#hexa-datasets): Read and publish datasets.
 - [`hexa files`](#hexa-files): Read and write the workspace files, shared by pipelines and notebooks.
 - [`hexa local`](#hexa-local): Run pipelines on this machine, with a local copy of the workspace.
@@ -50,16 +50,31 @@ Show the fields of a connection, with secret values hidden by default.
 
 ## `hexa database`
 
-Read the tables and credentials of the workspace database.
+Inspect and query the workspace PostgreSQL database.
 
-Query it with ordinary clients through `hexa database exec`. Only workspace editors
-and admins, and organization admins and owners, get the credentials.
+Use `hexa database query` for read-only SQL over the OpenHEXA API (no database
+credentials needed), or `hexa database exec` to run a local client such as psql.
 
 **`hexa database tables`**
 
 List the tables of the workspace database.
 
 - `-n, --limit INTEGER RANGE`: Maximum number of tables to show. Defaults to all. [x>=1]
+
+**`hexa database show TABLE`**
+
+Show a database table, its row count and its columns.
+
+**`hexa database query [SQL]`**
+
+Run a read-only SQL query on the workspace database through the OpenHEXA API.
+
+Runs a single statement with a read-only role and a 10-second timeout; no database
+password or direct PostgreSQL connection is needed. Pass SQL as an argument, or
+read it with --file (use `-` for stdin).
+
+- `-f, --file FILE`: Read the SQL statement from a file, or `-` for standard input.
+- `-n, --limit INTEGER RANGE`: Maximum number of rows to show. [default: 50; x>=1]
 
 **`hexa database credentials`**
 

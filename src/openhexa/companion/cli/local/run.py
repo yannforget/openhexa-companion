@@ -249,7 +249,7 @@ def _answer(command: list[str]) -> str | None:
         result = subprocess.run(
             command, capture_output=True, text=True, check=True, timeout=ENGINE_TIMEOUT
         )
-    except OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired:
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
         return None
     return result.stdout
 

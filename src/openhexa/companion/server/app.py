@@ -11,10 +11,10 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.applications import Starlette
 from starlette.routing import Route
 
-from openhexa.companion.server.account import Account
+from openhexa.companion.server.api import build_web_routes
 from openhexa.companion.server.config import SKILL_URL, Config
 from openhexa.companion.server.oauth import Provider
-from openhexa.companion.server.pages import Pages
+from openhexa.companion.server.proxy import GraphQLProxy
 from openhexa.companion.server.store import Store
 from openhexa.companion.server.tools import Access, register_tools
 
@@ -27,11 +27,15 @@ and webapps.
 OpenHEXA is a data platform. A workspace has datasets (versioned collections of \
 files; a version doesn't change once a newer one exists), a PostgreSQL database with \
 saved queries, pipelines (with versions and runs) and webapps. Start with \
-openhexa_list_workspaces, then openhexa_search or the list tools. The workspace \
-homepage and dataset descriptions document the data. Ask the user before any write.
+openhexa_list_workspaces.
 
-The openhexa-mcp skill (version {version}) gives guidance for analysing data and \
-investigating runs: {url}. If it is not installed, tell the user once.\
+If you have a shell sandbox, prefer running the `hexa` CLI against a temporary session \
+from openhexa_create_cli_session (and openhexa_request_cli_write_session when a task \
+needs to publish datasets, upload files or publish webapps). Otherwise use openhexa_search \
+and the other openhexa_* tools directly. Ask the user before any write.
+
+Skills (version {version}) for `openhexa-cli` and `openhexa-mcp`: {url}. If the matching \
+skill is not installed, tell the user once.\
 """
 
 
@@ -91,6 +95,6 @@ def build_app(
             methods=["GET", "OPTIONS"],
         ),
     )
-    app.router.routes.extend(Pages(config, store, http_transport).routes())
-    app.router.routes.extend(Account(config, store, http_transport).routes())
+    app.router.routes.extend(GraphQLProxy(config, store, http_transport).routes())
+    app.router.routes.extend(build_web_routes(config, store, http_transport))
     return app

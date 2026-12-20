@@ -7,6 +7,7 @@ from mcp.server.mcpserver import MCPServer
 from pydantic import BaseModel, Field
 
 from openhexa.companion import SavedQuery, SavedQuerySummary
+from openhexa.companion.server.policy import Capability
 from openhexa.companion.server.tools._access import Access
 from openhexa.companion.server.tools._shared import CREATE, READ_ONLY, WorkspaceArg
 
@@ -107,6 +108,7 @@ def register_writes(server: MCPServer, access: Access) -> None:
             lambda client: client.saved_queries.create(
                 name, sql, description=description, shared=shared
             ),
+            capability=Capability.DOCS_WRITE,
         )
         return _details(workspace, item)
 

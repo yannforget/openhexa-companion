@@ -414,6 +414,61 @@ def test_database_exec_says_who_gets_credentials(fake_openhexa: FakeOpenHexa):
     assert "only workspace editors and admins" in result.stderr
 
 
+def test_database_show_and_query(fake_openhexa: FakeOpenHexa, tmp_path: Path):
+    def handler(body: dict[str, Any]) -> dict[str, Any]:
+        query = body["query"]
+        if "table(name:" in query:
+            return {
+                "workspace": {
+                    "database": {
+                        "table": {
+                            "name": "cases",
+                            "count": 42,
+                            "columns": [
+                                {"name": "district", "type": "text"},
+                                {"name": "total", "type": "integer"},
+                            ],
+                        }
+                    }
+                }
+            }
+        if "executeSQL(" in query:
+            assert body["variables"]["maxRows"] == 10
+            return {
+                "workspace": {
+                    "database": {
+                        "executeSQL": {
+                            "success": True,
+                            "errors": [],
+                            "errorMessage": None,
+                            "columns": ["district", "total"],
+                            "rows": [{"district": "North", "total": 12}],
+                            "truncated": True,
+                            "durationMs": 5,
+                        }
+                    }
+                }
+            }
+        pytest.fail(f"Unexpected query: {query}")
+
+    fake_openhexa(handler)
+
+    shown = _invoke("database", "show", "cases")
+    sql_file = tmp_path / "q.sql"
+    sql_file.write_text("select district, total from cases", encoding="utf-8")
+    queried = _invoke("database", "query", "-f", str(sql_file), "-n", "10")
+    as_json = _invoke("database", "query", "select 1", "-n", "10", "--json")
+
+    assert shown.exit_code == 0, shown.output
+    assert "cases (42 rows)" in shown.stdout
+    assert "district" in shown.stdout
+    assert queried.exit_code == 0, queried.output
+    assert "North" in queried.stdout
+    assert "Showing the first 1 rows" in queried.stderr
+    assert as_json.exit_code == 0, as_json.output
+    assert json.loads(as_json.stdout)["rows"] == [["North", 12]]
+
+
 def _saved_query(*, update: bool, update_visibility: bool) -> Handler:
     """Answer lookups of a private saved query `cases` with the given permissions."""
 
