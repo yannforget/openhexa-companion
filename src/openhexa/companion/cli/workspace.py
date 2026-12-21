@@ -149,7 +149,7 @@ def list_connections(client: LazyClient, limit: int | None, as_json: bool) -> No
 
 
 @connections.command("show")
-@click.argument("slug")
+@click.argument("slug", metavar="CONNECTION")
 @click.option(
     "--show-secrets",
     is_flag=True,

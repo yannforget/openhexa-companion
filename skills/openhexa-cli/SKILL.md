@@ -77,7 +77,7 @@ change data, so confirm the version and parameters first.
 
 **Investigate a run.** `hexa runs list PIPELINE`, `hexa runs show`, then
 `hexa runs logs`, whose end usually holds the error. Read the code that ran with
-`hexa pipelines source --version` for the run's version, not the latest.
+`hexa pipelines download --version` for the run's version, not the latest.
 
 **Build or publish a webapp** (write). Read [references/webapps.md](references/webapps.md).
 

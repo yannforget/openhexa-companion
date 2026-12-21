@@ -80,7 +80,7 @@ are refused unless you pass `--allow-remote-writes`. To publish a version the pi
 created locally:
 
 ```bash
-hexa datasets publish population .hexa/workspace/datasets/population/v5 --name v5
+hexa datasets publish population .hexa/workspace/datasets/population/v5 --version v5
 ```
 
 The workspace database isn't available to local runs.

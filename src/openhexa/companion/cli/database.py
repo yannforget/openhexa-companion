@@ -187,7 +187,7 @@ def list_queries(client: LazyClient, limit: int | None, as_json: bool) -> None:
 
 
 @queries.command("show")
-@click.argument("slug")
+@click.argument("slug", metavar="QUERY")
 @json_option
 @pass_client
 def show_query(client: LazyClient, slug: str, as_json: bool) -> None:

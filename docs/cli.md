@@ -42,7 +42,7 @@ List the connections of the workspace, with secret values hidden.
 
 - `-n, --limit INTEGER RANGE`: Maximum number of connections to show. Defaults to all. [x>=1]
 
-**`hexa connections show SLUG`**
+**`hexa connections show CONNECTION`**
 
 Show the fields of a connection, with secret values hidden by default.
 
@@ -161,7 +161,7 @@ With SOURCES, publishes them as its first version, as `hexa datasets publish` do
 without them, the dataset is empty. With --json, prints the dataset, with the first
 version and its `files` as `version` when SOURCES are given.
 
-- `--name TEXT`: Name of the first version, when SOURCES are given. Defaults to v1.
+- `--version TEXT`: Name of the first version, when SOURCES are given. Defaults to v1.
 - `-d, --description TEXT`: Description of the dataset, in Markdown.
 - `-m, --message TEXT`: What changed in this version.
 
@@ -173,7 +173,7 @@ Files are added at the root of the version. The files in a directory keep their
 path relative to it; hidden files and directories, such as `.env`, are skipped.
 With --json, prints the version with its `files`.
 
-- `--name TEXT`: Name of the new version. [required]
+- `--version TEXT`: Name of the new version. [required]
 - `-m, --message TEXT`: What changed in this version.
 
 **`hexa datasets update DATASET`**
@@ -333,7 +333,7 @@ exits with code 5 if the run does not succeed.
 - `--params-file FILE`: JSON file with parameter values by code; --param values take precedence.
 - `--wait`: Wait for the run to end, printing its logs.
 
-**`hexa pipelines source PIPELINE`**
+**`hexa pipelines download PIPELINE`**
 
 Download the source code of a pipeline version.
 
@@ -346,7 +346,7 @@ Download the source code of a pipeline version.
 Create a pipeline named NAME from the code in SOURCE and print its code.
 
 - `-d, --description TEXT`: What the pipeline does.
-- `--name TEXT`: Name of the first version. Defaults to v1.
+- `--version TEXT`: Name of the first version. Defaults to v1.
 - `-m, --message TEXT`: Description of the first version.
 - `--link URL`: URL with more about the version, such as its commit.
 
@@ -354,7 +354,7 @@ Create a pipeline named NAME from the code in SOURCE and print its code.
 
 Deploy the code in SOURCE as a new version of PIPELINE.
 
-- `--name TEXT`: Name of the new version. Defaults to its number.
+- `--version TEXT`: Name of the new version. Defaults to its number.
 - `-m, --message TEXT`: What changed in this version.
 - `--link URL`: URL with more about the version, such as its commit.
 
@@ -397,7 +397,7 @@ List the saved queries, most recently updated first.
 
 - `-n, --limit INTEGER RANGE`: Maximum number of queries to show. Defaults to all. [x>=1]
 
-**`hexa queries show SLUG`**
+**`hexa queries show QUERY`**
 
 Show a saved query: its details, then its SQL.
 

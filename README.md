@@ -160,7 +160,7 @@ hexa database exec -- psql -c "select district, sum(cases) from cases group by 1
 **Publish a dataset version:**
 
 ```bash
-hexa datasets publish population data/ --name 2026-q1 -m "Add Q1 estimates"
+hexa datasets publish population data/ --version 2026-q1 -m "Add Q1 estimates"
 ```
 
 **Develop, test locally and deploy a pipeline** (see [Local pipeline runs](docs/local-runs.md)):
@@ -177,7 +177,7 @@ hexa pipelines run import-data -p country=BFA --wait
 ```bash
 hexa runs list import-data
 hexa runs logs <run-id> -f
-hexa pipelines source import-data --version v7
+hexa pipelines download import-data --version v7
 ```
 
 **Publish a static webapp:**

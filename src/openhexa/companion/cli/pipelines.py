@@ -178,7 +178,7 @@ def run(
 @force_option
 @json_option
 @pass_client
-def source(
+def download(
     client: LazyClient,
     *,
     pipeline: str,
@@ -206,7 +206,7 @@ def source(
 @click.argument("name")
 @source_argument
 @click.option("-d", "--description", help="What the pipeline does.")
-@click.option("--name", "version_name", help="Name of the first version. Defaults to v1.")
+@click.option("--version", "version_name", help="Name of the first version. Defaults to v1.")
 @click.option("-m", "--message", help="Description of the first version.")
 @click.option(
     "--link",
@@ -242,7 +242,7 @@ def create(
 @pipelines.command()
 @click.argument("pipeline")
 @source_argument
-@click.option("--name", "version_name", help="Name of the new version. Defaults to its number.")
+@click.option("--version", "version_name", help="Name of the new version. Defaults to its number.")
 @click.option("-m", "--message", help="What changed in this version.")
 @click.option(
     "--link",

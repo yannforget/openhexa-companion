@@ -268,7 +268,7 @@ def read(
 @click.argument("name")
 @click.argument("sources", nargs=-1, type=click.Path(exists=True, path_type=Path))
 @click.option(
-    "--name",
+    "--version",
     "version_name",
     help="Name of the first version, when SOURCES are given. Defaults to v1.",
 )
@@ -293,7 +293,7 @@ def create(
     version and its `files` as `version` when SOURCES are given.
     """
     if not sources and (version_name is not None or message is not None):
-        raise click.UsageError("--name and --message apply to the first version: give SOURCES")
+        raise click.UsageError("--version and --message apply to the first version: give SOURCES")
     uploads = upload_pairs(sources) if sources else []
     library = client.get()
     item = library.datasets.create(name, description or "")
@@ -310,7 +310,7 @@ def create(
 @datasets.command()
 @dataset_argument
 @click.argument("sources", nargs=-1, required=True, type=click.Path(exists=True, path_type=Path))
-@click.option("--name", "version_name", required=True, help="Name of the new version.")
+@click.option("--version", "version_name", required=True, help="Name of the new version.")
 @message_option
 @json_option
 @pass_client
