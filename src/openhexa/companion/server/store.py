@@ -33,6 +33,7 @@ ACCESS_TOKEN_LIFETIME = 60 * 60
 IDLE_LIFETIME = 30 * 24 * 60 * 60
 SESSION_LIFETIME = 30 * 24 * 60 * 60
 CLI_SESSION_LIFETIME = 2 * 60 * 60
+SECRET_REQUEST_LIFETIME = 2 * 60
 # Seconds between updates of a "last used" time, to avoid a write on every request.
 LAST_USED_RESOLUTION = 60 * 60
 
@@ -108,6 +109,16 @@ CREATE TABLE IF NOT EXISTS cli_sessions (
     revoked_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_cli_sessions_grant ON cli_sessions (grant_id);
+CREATE TABLE IF NOT EXISTS secret_requests (
+    request_hash TEXT PRIMARY KEY,
+    grant_id TEXT NOT NULL REFERENCES grants ON DELETE CASCADE,
+    slug TEXT NOT NULL,
+    connection_slug TEXT NOT NULL,
+    status TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    consumed_at INTEGER
+);
 """
 
 
@@ -244,6 +255,25 @@ class ActiveCliSession:
     expires_at: int
 
 
+@dataclass(frozen=True)
+class SecretRequestInfo:
+    """Pending or decided one-time connection secret approval request."""
+
+    client_info: str
+    workspace: str
+    connection: str
+    status: str
+
+
+@dataclass(frozen=True)
+class ConsumedSecretRequest:
+    """Approved connection secret request, with decrypted OpenHEXA token hidden from `repr`."""
+
+    workspace: str
+    connection: str
+    openhexa_token: str = field(repr=False)
+
+
 class Store:
     """Reads and writes all companion server state in one SQLite database.
 
@@ -323,17 +353,30 @@ class Store:
         user_id: str,
         user_email: str,
         workspaces: Sequence[NewWorkspace],
+        reused_workspaces: Sequence[str] = (),
         levels: Mapping[str, Level] | None = None,
     ) -> str | None:
         """Create a grant for an authorization request and return a new authorization code.
 
         The request is consumed once. Workspace tokens replace any the user stored before
-        for the same slugs. Workspaces omitted from `levels` receive `DEFAULT_LEVEL`.
+        for the same slugs; `reused_workspaces` links slugs already saved for `user_id`
+        without replacing their tokens. Workspaces omitted from `levels` receive
+        `DEFAULT_LEVEL`.
         """
         now = int(time.time())
         code = _random_secret()
         grant_id = str(uuid.uuid4())
         with self._transaction() as conn:
+            if reused_workspaces:
+                owned = {
+                    row["slug"]
+                    for row in conn.execute(
+                        "SELECT slug FROM user_workspaces WHERE user_id = ?", (user_id,)
+                    )
+                }
+                missing = [slug for slug in reused_workspaces if slug not in owned]
+                if missing:
+                    raise ValueError(f"Unknown saved workspaces: {', '.join(missing)}")
             row = conn.execute(
                 "DELETE FROM pending_authorizations WHERE request_hash = ? AND expires_at > ? "
                 "RETURNING client_id, params",
@@ -347,11 +390,12 @@ class Store:
             )
             for workspace in workspaces:
                 _upsert_user_workspace(conn, self._fernet, user_id, workspace)
+            all_slugs = [ws.slug for ws in workspaces] + list(reused_workspaces)
             conn.executemany(
                 "INSERT INTO grant_workspaces (grant_id, slug, level) VALUES (?, ?, ?)",
                 [
-                    (grant_id, ws.slug, (levels or {}).get(ws.slug, DEFAULT_LEVEL).value)
-                    for ws in workspaces
+                    (grant_id, slug, (levels or {}).get(slug, DEFAULT_LEVEL).value)
+                    for slug in all_slugs
                 ],
             )
             conn.execute(
@@ -749,6 +793,17 @@ class Store:
             )
             return cursor.rowcount > 0
 
+    def revoke_grant_cli_session(self, grant_id: str, session_id: str) -> bool:
+        """Revoke one active CLI session issued under `grant_id`; `False` if not found."""
+        now = int(time.time())
+        with self._transaction() as conn:
+            cursor = conn.execute(
+                "UPDATE cli_sessions SET revoked_at = ? "
+                "WHERE session_id = ? AND grant_id = ? AND revoked_at IS NULL",
+                (now, session_id, grant_id),
+            )
+            return cursor.rowcount > 0
+
     def revoke_all_cli_sessions(self, user_id: str) -> int:
         """Revoke every active CLI session owned by `user_id`, returning how many stopped."""
         now = int(time.time())
@@ -760,6 +815,104 @@ class Store:
                 (now, user_id),
             )
             return cursor.rowcount
+
+    # One-time browser-approved connection secret requests.
+
+    def create_secret_request(self, grant_id: str, workspace: str, connection: str) -> str:
+        """Create a 2-minute pending approval request for reading one connection's secrets."""
+        now = int(time.time())
+        request_id = _random_secret()
+        with self._transaction() as conn:
+            conn.execute(
+                "DELETE FROM secret_requests WHERE expires_at <= ? OR consumed_at IS NOT NULL",
+                (now,),
+            )
+            conn.execute(
+                "INSERT INTO secret_requests "
+                "(request_hash, grant_id, slug, connection_slug, status, created_at, expires_at, "
+                "consumed_at) VALUES (?, ?, ?, ?, 'pending', ?, ?, NULL)",
+                (
+                    _hash_secret(request_id),
+                    grant_id,
+                    workspace,
+                    connection,
+                    now,
+                    now + SECRET_REQUEST_LIFETIME,
+                ),
+            )
+        return request_id
+
+    def get_secret_request_for_user(
+        self, request_id: str, user_id: str
+    ) -> SecretRequestInfo | None:
+        """Return an unexpired, unconsumed secret request belonging to `user_id`."""
+        now = int(time.time())
+        with self._transaction() as conn:
+            row = conn.execute(
+                "SELECT c.info AS client_info, sr.slug, sr.connection_slug, sr.status "
+                "FROM secret_requests AS sr "
+                "JOIN grants AS g USING (grant_id) "
+                "JOIN clients AS c USING (client_id) "
+                "WHERE sr.request_hash = ? AND g.user_id = ? "
+                "AND g.revoked_at IS NULL AND g.last_used_at > ? "
+                "AND sr.expires_at > ? AND sr.consumed_at IS NULL",
+                (_hash_secret(request_id), user_id, now - IDLE_LIFETIME, now),
+            ).fetchone()
+        if row is None:
+            return None
+        return SecretRequestInfo(
+            client_info=row["client_info"],
+            workspace=row["slug"],
+            connection=row["connection_slug"],
+            status=row["status"],
+        )
+
+    def decide_secret_request(self, request_id: str, user_id: str, *, approved: bool) -> bool:
+        """Approve or deny a pending secret request owned by `user_id`."""
+        now = int(time.time())
+        status = "approved" if approved else "denied"
+        with self._transaction() as conn:
+            cursor = conn.execute(
+                "UPDATE secret_requests SET status = ? "
+                "WHERE request_hash = ? AND status = 'pending' AND expires_at > ? "
+                "AND consumed_at IS NULL "
+                "AND grant_id IN (SELECT grant_id FROM grants WHERE user_id = ? "
+                "AND revoked_at IS NULL AND last_used_at > ?)",
+                (status, _hash_secret(request_id), now, user_id, now - IDLE_LIFETIME),
+            )
+            return cursor.rowcount > 0
+
+    def poll_secret_request(
+        self, request_id: str, grant_id: str
+    ) -> tuple[str, ConsumedSecretRequest | None]:
+        """Check status of a secret request; atomically consume and return token once approved."""
+        now = int(time.time())
+        with self._transaction() as conn:
+            row = conn.execute(
+                "SELECT sr.slug, sr.connection_slug, sr.status, sr.expires_at, sr.consumed_at, "
+                "uw.token AS openhexa_token "
+                "FROM secret_requests AS sr "
+                "JOIN grants AS g USING (grant_id) "
+                "JOIN grant_workspaces AS gw ON gw.grant_id = sr.grant_id AND gw.slug = sr.slug "
+                "JOIN user_workspaces AS uw ON uw.user_id = g.user_id AND uw.slug = sr.slug "
+                "WHERE sr.request_hash = ? AND sr.grant_id = ? "
+                "AND g.revoked_at IS NULL AND g.last_used_at > ?",
+                (_hash_secret(request_id), grant_id, now - IDLE_LIFETIME),
+            ).fetchone()
+            if row is None or row["expires_at"] <= now or row["consumed_at"] is not None:
+                return "expired", None
+            if row["status"] != "approved":
+                return str(row["status"]), None
+            conn.execute(
+                "UPDATE secret_requests SET consumed_at = ? WHERE request_hash = ?",
+                (now, _hash_secret(request_id)),
+            )
+            consumed = ConsumedSecretRequest(
+                workspace=row["slug"],
+                connection=row["connection_slug"],
+                openhexa_token=self._fernet.decrypt(row["openhexa_token"]).decode(),
+            )
+            return "approved", consumed
 
     def purge(self) -> None:
         """Delete expired requests, codes, tokens and sessions, and idle grants and clients."""
@@ -773,6 +926,10 @@ class Store:
             conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (now,))
             conn.execute(
                 "DELETE FROM cli_sessions WHERE expires_at <= ? OR revoked_at IS NOT NULL",
+                (now,),
+            )
+            conn.execute(
+                "DELETE FROM secret_requests WHERE expires_at <= ? OR consumed_at IS NOT NULL",
                 (now,),
             )
             conn.execute(

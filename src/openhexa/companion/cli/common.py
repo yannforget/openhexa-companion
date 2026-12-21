@@ -5,7 +5,6 @@ import json
 import os
 import sys
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, NoReturn
@@ -16,13 +15,14 @@ from pydantic import BaseModel
 from openhexa.companion import (
     AuthenticationError,
     Client,
+    InvalidInputError,
     NotFoundError,
     OpenHexaError,
     PermissionDeniedError,
 )
+from openhexa.companion.auth import ResolvedCredentials, resolve_credentials
 from openhexa.companion.transport import walk_files
 
-KEYS = ("OPENHEXA_URL", "OPENHEXA_WORKSPACE", "OPENHEXA_TOKEN")
 JSON_ENVVAR = "HEXA_JSON"
 JSON_META_KEY = "hexa.json"
 _ARGS_META_KEY = "hexa.args"
@@ -40,31 +40,16 @@ LIBRARY_EXIT_CODES: tuple[tuple[type[OpenHexaError], int], ...] = (
 )
 
 
-@dataclass(frozen=True)
-class Config:
-    url: str
-    workspace: str
-    token: str = field(repr=False)
-
-
-def load_config(env_file: Path) -> Config:
-    """Read credentials from environment variables, falling back to `env_file`.
+def load_config(env_file: Path) -> ResolvedCredentials:
+    """Read credentials from env vars, `env_file`, or a local `hexa auth login`.
 
     Raises:
-        click.ClickException: A required credential is missing.
+        click.ClickException: Required settings are missing.
     """
-    values = _read_env_file(env_file) if env_file.is_file() else {}
-    values |= {key: os.environ[key] for key in KEYS if os.environ.get(key)}
-    missing = [key for key in KEYS if not values.get(key)]
-    if missing:
-        raise click.ClickException(
-            f"Missing {', '.join(missing)}. Set them as environment variables or in "
-            f"{env_file}, for example:\n\n"
-            "  OPENHEXA_URL=https://app.openhexa.org\n"
-            "  OPENHEXA_WORKSPACE=my-workspace\n"
-            "  OPENHEXA_TOKEN=<token from the workspace settings>"
-        )
-    return Config(values["OPENHEXA_URL"], values["OPENHEXA_WORKSPACE"], values["OPENHEXA_TOKEN"])
+    try:
+        return resolve_credentials(env_file=env_file)
+    except InvalidInputError as err:
+        raise click.ClickException(str(err)) from None
 
 
 class LazyClient:
@@ -72,15 +57,23 @@ class LazyClient:
 
     def __init__(self, env_file: Path) -> None:
         self.env_file = env_file
+        self._config: ResolvedCredentials | None = None
         self._client: Client | None = None
 
-    def config(self) -> Config:
-        return load_config(self.env_file)
+    def config(self) -> ResolvedCredentials:
+        if self._config is None:
+            self._config = load_config(self.env_file)
+        return self._config
 
     def get(self) -> Client:
         if self._client is None:
             config = self.config()
-            self._client = Client(config.url, config.workspace, config.token)
+            self._client = Client(
+                config.url,
+                config.workspace,
+                config.token,
+                refresh_token=config.refresh_token,
+            )
         return self._client
 
     def close(self) -> None:
@@ -291,12 +284,17 @@ def check_targets(targets: Iterable[Path], *, force: bool) -> None:
         )
 
 
-def save_stream(chunks: Iterable[bytes], target: Path) -> None:
+def save_stream(chunks: Iterable[bytes], target: Path, *, private: bool = False) -> None:
     """Write `chunks` atomically through a `.part` file so failures leave no partial file."""
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_name(f".{target.name}.part")
     try:
-        with partial.open("wb") as out:
+        handle = (
+            os.fdopen(os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb")
+            if private
+            else partial.open("wb")
+        )
+        with handle as out:
             for chunk in chunks:
                 out.write(chunk)
         partial.replace(target)
@@ -323,19 +321,6 @@ def upload_pairs(sources: Iterable[Path]) -> list[tuple[Path, str]]:
     return [(local, path) for path, local in uploads.items()]
 
 
-def _read_env_file(path: Path) -> dict[str, str]:
-    values = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
-        key, separator, value = line.strip().removeprefix("export ").partition("=")
-        key = key.strip()
-        if separator and key in KEYS:
-            value = value.strip()
-            if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-                value = value[1:-1]
-            values[key] = value
-    return values
-
-
 def _fail(ctx: click.Context, kind: str, message: str, code: int, err: Exception) -> NoReturn:
     if _json_requested(ctx):
         click.echo(
@@ -349,7 +334,9 @@ def _fail(ctx: click.Context, kind: str, message: str, code: int, err: Exception
 def _token_help(ctx: click.Context) -> str:
     lazy = ctx.find_object(LazyClient)
     if lazy is None:
-        return "Set a valid OPENHEXA_TOKEN"
+        return "Set a valid OPENHEXA_TOKEN or run `hexa auth login`"
+    if lazy._config is not None and lazy._config.is_companion_login:
+        return f"Run `hexa auth login {lazy._config.url}` to reconnect"
     return (
         f"Get a new token on your OpenHEXA account page ({lazy.get().url}/user/account, "
         f"under Access tokens) and set OPENHEXA_TOKEN in {lazy.env_file} or in the "

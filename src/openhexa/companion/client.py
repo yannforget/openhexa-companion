@@ -1,13 +1,15 @@
 """Client entry point, user identity, workspace metadata and connections."""
 
 import builtins
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Mapping
+from pathlib import Path
 from types import TracebackType
 from typing import Any, Self
 
 import httpx2
 from pydantic import AliasPath, Field, field_validator
 
+from openhexa.companion.auth import resolve_credentials
 from openhexa.companion.database import Database, SavedQueries
 from openhexa.companion.datasets import Datasets
 from openhexa.companion.files import Files
@@ -168,12 +170,19 @@ class Client:
         *,
         timeout: float = 60,
         http_transport: httpx2.BaseTransport | None = None,
+        refresh_token: Callable[[], str] | None = None,
     ) -> None:
         """Create a client.
 
         No request is sent until an operation needs one.
         """
-        self._transport = Transport(url, token, timeout=timeout, http_transport=http_transport)
+        self._transport = Transport(
+            url,
+            token,
+            timeout=timeout,
+            http_transport=http_transport,
+            refresh_token=refresh_token,
+        )
         self.url = self._transport.url
         self.workspace = workspace
         self.datasets = Datasets(self._transport, workspace)
@@ -184,6 +193,43 @@ class Client:
         self.pipelines = Pipelines(self._transport, workspace)
         self.runs = Runs(self._transport, workspace, self.pipelines)
         self.webapps = Webapps(self._transport, workspace)
+
+    @classmethod
+    def from_env(
+        cls,
+        workspace: str | None = None,
+        *,
+        url: str | None = None,
+        env_file: Path | str | None = Path(".env"),
+        env: Mapping[str, str] | None = None,
+        level: str | None = None,
+        timeout: float = 60,
+        http_transport: httpx2.BaseTransport | None = None,
+    ) -> Self:
+        """Create a client from environment variables, `.env`, or a local `hexa auth login`.
+
+        When `OPENHEXA_TOKEN` is set in the environment or `env_file`, uses it directly
+        (supporting MCP sandboxes, CI/CD and direct OpenHEXA tokens). Otherwise uses the
+        local Companion login from `hexa auth login` and transparently refreshes expired
+        short-lived proxy sessions.
+        """
+        creds = resolve_credentials(
+            workspace=workspace,
+            url=url,
+            env_file=env_file,
+            env=env,
+            level=level,
+            timeout=timeout,
+            http_transport=http_transport,
+        )
+        return cls(
+            creds.url,
+            creds.workspace,
+            creds.token,
+            timeout=timeout,
+            http_transport=http_transport,
+            refresh_token=creds.refresh_token,
+        )
 
     def get_workspace(self) -> Workspace:
         """Read the workspace.

@@ -4,6 +4,7 @@ from pathlib import Path
 
 import click
 
+from openhexa.companion.cli.auth import auth
 from openhexa.companion.cli.common import Group, LazyClient
 from openhexa.companion.cli.database import database, queries
 from openhexa.companion.cli.datasets import datasets
@@ -38,6 +39,7 @@ def main(ctx: click.Context, env_file: Path) -> None:
 
 
 for _cmd in (
+    auth,
     connections,
     database,
     datasets,

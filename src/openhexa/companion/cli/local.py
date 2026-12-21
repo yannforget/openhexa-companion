@@ -31,7 +31,14 @@ from typing import Any
 
 import click
 
-from openhexa.companion import Client, NotFoundError, Workspace
+from openhexa.companion import Client, NotFoundError, OpenHexaError, Workspace
+from openhexa.companion.auth import (
+    ResolvedCredentials,
+    is_headless,
+    mint_session,
+    pull_connection_secrets,
+    revoke_session,
+)
 from openhexa.companion.cli.common import (
     LazyClient,
     check_targets,
@@ -75,14 +82,27 @@ def local() -> None:
 
 @local.command()
 @click.argument("items", nargs=-1, required=True)
+@click.option(
+    "--scaffold",
+    is_flag=True,
+    help="For connections, save non-secret fields with empty secret placeholders instead of "
+    "pulling secret values.",
+)
 @force_option
 @json_option
 @pass_client
-def pull(client: LazyClient, items: tuple[str, ...], force: bool, as_json: bool) -> None:
+def pull(
+    client: LazyClient,
+    items: tuple[str, ...],
+    scaffold: bool,
+    force: bool,
+    as_json: bool,
+) -> None:
     """Copy workspace files, dataset versions and connections into .hexa/workspace/.
 
     Each ITEM names what to copy: files/PATH (or files), datasets/DATASET (or
-    datasets/DATASET@VERSION), or connections/SLUG (with secrets).
+    datasets/DATASET@VERSION), or connections/SLUG (with secrets; prompts for one-time
+    browser approval when signed in via Companion, or use --scaffold for local placeholders).
     """
     parsed = []
     for item in items:
@@ -99,7 +119,11 @@ def pull(client: LazyClient, items: tuple[str, ...], force: bool, as_json: bool)
         elif kind == "datasets":
             copies.append(_resolve_dataset(library, item, name))
         else:
-            copies.append(_resolve_connection(library, item, name))
+            copies.append(
+                _resolve_connection(
+                    library, client._config, item, name, scaffold=scaffold, force=force
+                )
+            )
 
     # Deduplicate overlapping targets and check for overwrites before writing anything.
     seen: set[Path] = set()
@@ -113,7 +137,7 @@ def pull(client: LazyClient, items: tuple[str, ...], force: bool, as_json: bool)
         if copy.folder:
             copy.local_path.mkdir(parents=True, exist_ok=True)
         for download in copy.downloads:
-            save_stream(download.content(), download.target)
+            save_stream(download.content(), download.target, private=copy.kind == "connections")
             note(f"{download.target} ({format_size(download.size)})")
     count = sum(len(copy.downloads) for copy in copies)
     note(f"Pulled {len(copies)} item(s), {count} file(s), to {LOCAL_WORKSPACE}")
@@ -332,6 +356,16 @@ def run(
         click.echo(shlex.join(command))
         return
 
+    # Mint a dedicated per-run proxy session before staging files, so permission errors
+    # (such as `--allow-remote-writes` on a `read_only` grant) fail fast without leaving `run_dir`.
+    run_session = None
+    run_token = config.token
+    if config.is_companion_login:
+        run_level = "builder" if allow_remote_writes else "read_only"
+        run_session = mint_session(config.url, config.workspace, level=run_level, cache=False)
+        run_token = run_session.token
+        note(f"Proxy session: {run_session.level} (server-enforced)")
+
     # Pull the image if needed and stage pipeline files + runtime.py in run_dir.
     if not present:
         note(f"Pulling {chosen}: several GB, once. Later runs reuse it.")
@@ -341,6 +375,11 @@ def run(
                 [*engine.command, "pull", "--platform", "linux/amd64", chosen], check=True
             )
         except subprocess.CalledProcessError as err:
+            if run_session is not None:
+                try:
+                    revoke_session(config.url, run_session.session_id)
+                except OpenHexaError:
+                    pass
             raise click.ClickException(
                 f"Cannot pull {chosen} (exit code {err.returncode}). Check the image name and "
                 "your connection, or pass a local image with --image."
@@ -358,7 +397,7 @@ def run(
     # Run the container and read the summary it wrote on exit.
     settings = {
         "openhexa_url": config.url,
-        "token": config.token,
+        "token": run_token,
         "workspace": config.workspace,
         "run_id": f"local-{run_id}",
         "pipeline_code": source.absolute().name,
@@ -378,6 +417,12 @@ def run(
             run_summary = {"complete": False}
     finally:
         shutil.rmtree(run_dir)
+        if run_session is not None:
+            # Best-effort cleanup; the 2h session TTL is the fallback if Companion is unreachable.
+            try:
+                revoke_session(config.url, run_session.session_id)
+            except OpenHexaError:
+                pass
 
     exit_code = INTERRUPTED_EXIT_CODE if interrupted else code
     summary = {
@@ -764,18 +809,55 @@ def _resolve_dataset(library: Client, item: str, name: str) -> _Copy:
     )
 
 
-def _resolve_connection(library: Client, item: str, slug: str) -> _Copy:
+def _resolve_connection(
+    library: Client,
+    config: ResolvedCredentials | None,
+    item: str,
+    slug: str,
+    *,
+    scaffold: bool,
+    force: bool,
+) -> _Copy:
     connection = library.connections.get(slug)
-    missing = [
-        code for code, value in connection.values(include_secrets=True).items() if value is None
-    ]
-    if missing:
-        raise click.ClickException(
-            f"The token cannot read {', '.join(missing)} of connection {slug}: only "
-            "workspace editors and admins can read secret values."
-        )
-    content = json.dumps(connection_json(connection, show_secrets=True), indent=2) + "\n"
     target = local_path(LOCAL_WORKSPACE / "connections", f"{connection.slug}.json")
+    if scaffold:
+        payload = connection_json(connection, show_secrets=False)
+        payload["fields"] = {k: "" if v is None else v for k, v in payload["fields"].items()}
+        missing = sorted(f.code for f in connection.fields if f.secret)
+        if missing:
+            note(
+                f"Scaffolded connections/{connection.slug} with empty placeholders for "
+                f"{', '.join(missing)}"
+            )
+    else:
+        payload = connection_json(connection, show_secrets=True)
+        missing = [code for code, value in payload["fields"].items() if value is None]
+        if missing:
+            if config is not None and config.is_companion_login:
+                # Refuse overwriting an existing file before opening a browser approval tab.
+                check_targets([target], force=force)
+                headless = is_headless()
+
+                def show_url(approve_url: str) -> None:
+                    if headless:
+                        note(
+                            f"Approve reading secrets for '{slug}' in any browser:\n  {approve_url}"
+                        )
+                    else:
+                        note(f"Opening browser to approve reading secrets for '{slug}'…")
+                        note(f"If the browser does not open, visit:\n  {approve_url}")
+
+                payload = pull_connection_secrets(
+                    config.url, config.workspace, slug, no_browser=headless, on_url=show_url
+                )
+                missing = [code for code, value in payload["fields"].items() if value is None]
+            if missing:
+                raise click.ClickException(
+                    f"The token cannot read {', '.join(missing)} of connection {slug}: only "
+                    "workspace editors and admins can read secret values (or pass --scaffold "
+                    "to fill them in locally)."
+                )
+    content = json.dumps(payload, indent=2) + "\n"
     download = _Download(target, len(content.encode()), lambda: [content.encode()])
     return _Copy(
         item,

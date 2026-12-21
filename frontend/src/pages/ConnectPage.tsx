@@ -1,7 +1,7 @@
 import { Plus, Trash2 } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
 import { Layout } from "@/components/Layout";
-import { Alert } from "@/components/ui/badge";
+import { Alert, Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
@@ -15,6 +15,7 @@ import {
 import {
   ApiError,
   type ConnectRequestData,
+  type ConnectWorkspaceInput,
   type PresetId,
   fetchConnectRequest,
   submitConnect,
@@ -26,9 +27,18 @@ interface WorkspaceRow {
   preset: PresetId;
 }
 
+interface SavedSelection {
+  slug: string;
+  name: string;
+  token_rejected: boolean;
+  selected: boolean;
+  preset: PresetId;
+}
+
 export function ConnectPage() {
   const requestId = new URLSearchParams(window.location.search).get("request") ?? "";
   const [data, setData] = useState<ConnectRequestData | null>(null);
+  const [saved, setSaved] = useState<SavedSelection[]>([]);
   const [rows, setRows] = useState<WorkspaceRow[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -36,14 +46,24 @@ export function ConnectPage() {
 
   useEffect(() => {
     if (!requestId) {
-      setError("Missing connection request ID. Go back to your AI client and connect again.");
+      setError("Missing connection request ID. Go back to your client and connect again.");
       setLoading(false);
       return;
     }
     fetchConnectRequest(requestId)
       .then((loaded) => {
         setData(loaded);
-        setRows([{ slug: "", token: "", preset: loaded.default_preset }]);
+        const savedList = loaded.saved_workspaces.map((ws) => ({
+          slug: ws.slug,
+          name: ws.name,
+          token_rejected: ws.token_rejected,
+          selected: !ws.token_rejected,
+          preset: loaded.default_preset,
+        }));
+        setSaved(savedList);
+        setRows(
+          savedList.length > 0 ? [] : [{ slug: "", token: "", preset: loaded.default_preset }],
+        );
       })
       .catch((err) => {
         setError(err instanceof ApiError ? err.message : "Failed to load connection request.");
@@ -57,10 +77,16 @@ export function ConnectPage() {
     setError(null);
     setSubmitting(true);
     try {
+      const workspaces: ConnectWorkspaceInput[] = [
+        ...saved
+          .filter((ws) => ws.selected)
+          .map((ws) => ({ slug: ws.slug, reuse: true as const, preset: ws.preset })),
+        ...rows,
+      ];
       const result = await submitConnect({
         request: data.request_id,
         action: "connect",
-        workspaces: rows,
+        workspaces,
       });
       window.location.assign(result.redirect_url);
     } catch (err) {
@@ -81,6 +107,10 @@ export function ConnectPage() {
     }
   }
 
+  function updateSaved(slug: string, patch: Partial<SavedSelection>) {
+    setSaved((prev) => prev.map((ws) => (ws.slug === slug ? { ...ws, ...patch } : ws)));
+  }
+
   function updateRow(index: number, patch: Partial<WorkspaceRow>) {
     setRows((prev) => prev.map((row, i) => (i === index ? { ...row, ...patch } : row)));
   }
@@ -91,8 +121,10 @@ export function ConnectPage() {
   }
 
   function removeRow(index: number) {
-    setRows((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== index) : prev));
+    setRows((prev) => (saved.length > 0 || prev.length > 1 ? prev.filter((_, i) => i !== index) : prev));
   }
+
+  const hasSelection = saved.some((ws) => ws.selected) || rows.length > 0;
 
   return (
     <Layout title="Connect to OpenHEXA">
@@ -114,84 +146,156 @@ export function ConnectPage() {
             <CardHeader>
               <CardTitle>Workspaces & permissions</CardTitle>
               <CardDescription>
-                Enter a slug, workspace token (from{" "}
-                <a
-                  href={data.openhexa_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-primary underline-offset-4 hover:underline"
-                >
-                  OpenHEXA
-                </a>{" "}
-                → Pipelines → Create → CLI tab) and permission level for each workspace. Direct MCP
-                tools are always read-only; this level controls what <code className="text-xs">hexa</code>{" "}
-                CLI sessions may modify. You can adjust levels or revoke access anytime on your
-                account page.
+                {saved.length > 0 ? (
+                  <>
+                    Signed in as <strong className="text-foreground">{data.session?.user_email}</strong>.
+                    Choose which saved workspaces to share with this client, or add a new workspace
+                    token from{" "}
+                    <a
+                      href={data.openhexa_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-primary underline-offset-4 hover:underline"
+                    >
+                      OpenHEXA
+                    </a>
+                    .
+                  </>
+                ) : (
+                  <>
+                    Enter a slug, workspace token (from{" "}
+                    <a
+                      href={data.openhexa_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-primary underline-offset-4 hover:underline"
+                    >
+                      OpenHEXA
+                    </a>{" "}
+                    → Pipelines → Create → CLI tab) and permission level for each workspace. Direct
+                    MCP tools are always read-only; this level controls what{" "}
+                    <code className="text-xs">hexa</code> CLI sessions may modify. You can adjust
+                    levels or revoke access anytime on your account page.
+                  </>
+                )}
               </CardDescription>
             </CardHeader>
             <CardContent>
               <form onSubmit={handleConnect} className="space-y-4">
-                <div className="space-y-3">
-                  {rows.map((row, index) => (
-                    <div
-                      key={index}
-                      className="grid gap-3 rounded-md border border-border p-3 sm:grid-cols-[1fr_1fr_10rem_auto] sm:items-end"
-                    >
-                      <div className="space-y-1">
-                        <Label htmlFor={`slug-${index}`}>Workspace slug</Label>
-                        <Input
-                          id={`slug-${index}`}
-                          placeholder="my-workspace"
-                          autoComplete="off"
-                          required
-                          value={row.slug}
-                          onChange={(e) => updateRow(index, { slug: e.target.value })}
-                        />
+                {saved.length > 0 && (
+                  <div className="space-y-2">
+                    {saved.map((ws) => (
+                      <div
+                        key={ws.slug}
+                        className="flex flex-col gap-3 rounded-md border border-border p-3 sm:flex-row sm:items-center sm:justify-between"
+                      >
+                        <label className="flex cursor-pointer items-center gap-3">
+                          <input
+                            type="checkbox"
+                            checked={ws.selected}
+                            onChange={(e) => updateSaved(ws.slug, { selected: e.target.checked })}
+                            className="h-4 w-4 accent-primary"
+                          />
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="text-sm font-medium text-foreground">{ws.name}</span>
+                              {ws.token_rejected && (
+                                <Badge variant="destructive">Token expired</Badge>
+                              )}
+                            </div>
+                            <code className="text-xs text-muted-foreground">{ws.slug}</code>
+                          </div>
+                        </label>
+                        <div className="sm:w-40">
+                          <Select
+                            value={ws.preset}
+                            disabled={!ws.selected}
+                            onValueChange={(value) =>
+                              updateSaved(ws.slug, { preset: value as PresetId })
+                            }
+                          >
+                            <SelectTrigger aria-label={`Permission level for ${ws.slug}`}>
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {data.presets.map((preset) => (
+                                <SelectItem key={preset.id} value={preset.id}>
+                                  {preset.label}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </div>
                       </div>
-                      <div className="space-y-1">
-                        <Label htmlFor={`token-${index}`}>Workspace token</Label>
-                        <Input
-                          id={`token-${index}`}
-                          type="password"
-                          placeholder="Paste token"
-                          autoComplete="off"
-                          required
-                          value={row.token}
-                          onChange={(e) => updateRow(index, { token: e.target.value })}
-                        />
+                    ))}
+                  </div>
+                )}
+
+                {rows.length > 0 && (
+                  <div className="space-y-3">
+                    {rows.map((row, index) => (
+                      <div
+                        key={index}
+                        className="grid gap-3 rounded-md border border-border p-3 sm:grid-cols-[1fr_1fr_10rem_auto] sm:items-end"
+                      >
+                        <div className="space-y-1">
+                          <Label htmlFor={`slug-${index}`}>Workspace slug</Label>
+                          <Input
+                            id={`slug-${index}`}
+                            placeholder="my-workspace"
+                            autoComplete="off"
+                            required
+                            value={row.slug}
+                            onChange={(e) => updateRow(index, { slug: e.target.value })}
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <Label htmlFor={`token-${index}`}>Workspace token</Label>
+                          <Input
+                            id={`token-${index}`}
+                            type="password"
+                            placeholder="Paste token"
+                            autoComplete="off"
+                            required
+                            value={row.token}
+                            onChange={(e) => updateRow(index, { token: e.target.value })}
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <Label htmlFor={`preset-${index}`}>Preset</Label>
+                          <Select
+                            value={row.preset}
+                            onValueChange={(value) =>
+                              updateRow(index, { preset: value as PresetId })
+                            }
+                          >
+                            <SelectTrigger id={`preset-${index}`}>
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {data.presets.map((preset) => (
+                                <SelectItem key={preset.id} value={preset.id}>
+                                  {preset.label}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        {(saved.length > 0 || rows.length > 1) && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            aria-label="Remove workspace row"
+                            onClick={() => removeRow(index)}
+                          >
+                            <Trash2 className="h-4 w-4 text-muted-foreground" />
+                          </Button>
+                        )}
                       </div>
-                      <div className="space-y-1">
-                        <Label htmlFor={`preset-${index}`}>Preset</Label>
-                        <Select
-                          value={row.preset}
-                          onValueChange={(value) => updateRow(index, { preset: value as PresetId })}
-                        >
-                          <SelectTrigger id={`preset-${index}`}>
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {data.presets.map((preset) => (
-                              <SelectItem key={preset.id} value={preset.id}>
-                                {preset.label}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      </div>
-                      {rows.length > 1 && (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon"
-                          aria-label="Remove workspace row"
-                          onClick={() => removeRow(index)}
-                        >
-                          <Trash2 className="h-4 w-4 text-muted-foreground" />
-                        </Button>
-                      )}
-                    </div>
-                  ))}
-                </div>
+                    ))}
+                  </div>
+                )}
 
                 <Button type="button" variant="link" size="sm" className="px-0" onClick={addRow}>
                   <Plus className="h-4 w-4" />
@@ -216,7 +320,7 @@ export function ConnectPage() {
                   >
                     Cancel
                   </Button>
-                  <Button type="submit" disabled={submitting}>
+                  <Button type="submit" disabled={submitting || !hasSelection}>
                     {submitting ? "Connecting…" : "Connect"}
                   </Button>
                 </div>
@@ -226,7 +330,7 @@ export function ConnectPage() {
 
           <p className="text-xs text-muted-foreground">
             OpenHEXA Companion stores your workspace tokens encrypted and never exposes them to the
-            AI client.
+            client.
           </p>
         </>
       )}

@@ -1,15 +1,20 @@
-"""JSON API routes and static SPA serving for the `/connect` and `/account` web UI.
+"""JSON API routes and static SPA serving for the `/connect`, `/account` and CLI auth flows.
 
-Two browser flows are served alongside the compiled React app:
+Browser and local CLI flows served alongside the compiled React app:
 
-  /api/connect  (GET/POST)  ──▶ OAuth consent: verify workspace tokens, complete grant,
-                                set signed session cookie, return client redirect URL
-  /api/account* (GET/POST/  ──▶ Manage saved workspace tokens, per-client permission
-                 PUT/DELETE)    levels, OAuth grants and active CLI sessions (cookie auth)
+  /api/connect       (GET/POST)  ──▶ OAuth consent: verify/reuse workspaces, complete grant,
+                                     set signed session cookie, return client redirect URL
+  /api/account*      (GET/POST/  ──▶ Manage saved workspace tokens, per-client permission
+                      PUT/DELETE)    levels, OAuth grants and active CLI sessions (cookie auth)
+  /api/cli/*         (GET/POST/  ──▶ Local CLI / Python library session minting & workspace
+                      DELETE)        listing (OAuth Bearer access token auth)
+  /, /connect, /account,         ──▶ React SPA
+  /cli/callback, /assets/*
 """
 
 import hashlib
 import hmac
+import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from importlib.metadata import version
@@ -43,8 +48,10 @@ from openhexa.companion.server.store import (
     StoredWorkspace,
     UserGrant,
 )
+from openhexa.companion.transport import format_options
 
 SESSION_COOKIE = "companion_session"
+logger = logging.getLogger(__name__)
 MAX_WORKSPACES = 20
 # Headers on every JSON API response: never cache tokens or account state.
 API_HEADERS = {
@@ -105,6 +112,10 @@ def build_web_routes(
             raise ApiError("This connection request is unknown or has expired.", status=404)
         client_name, _ = _client_display(client_info)
         params = AuthorizationParams.model_validate_json(pending.params)
+        _session_id, session = await _current_session(request, store, session_key)
+        saved: list[StoredWorkspace] = []
+        if session is not None:
+            saved = await anyio.to_thread.run_sync(store.user_workspaces, session.user_id)
         return _json_ok(
             {
                 "request_id": request_id,
@@ -114,6 +125,11 @@ def build_web_routes(
                 "openhexa_url": config.openhexa_url,
                 "default_preset": DEFAULT_LEVEL.value,
                 "presets": _preset_payloads(),
+                "session": {"user_email": session.user_email} if session is not None else None,
+                "saved_workspaces": [
+                    {"slug": ws.slug, "name": ws.name, "token_rejected": ws.token_rejected}
+                    for ws in saved
+                ],
             }
         )
 
@@ -139,23 +155,60 @@ def build_web_routes(
             await anyio.to_thread.run_sync(store.delete_pending, request_id)
             return _json_ok({"redirect_url": redirect_url(error="access_denied")})
 
-        rows = _parse_connect_rows(body.get("workspaces"))
-        user, workspaces, levels = await anyio.to_thread.run_sync(
-            _verify_rows, config, http_transport, rows
-        )
-        code = await anyio.to_thread.run_sync(
-            lambda: store.complete_pending(
-                request_id,
-                user_id=user.id,
-                user_email=user.email,
-                workspaces=workspaces,
-                levels=levels,
+        new_rows, reused_rows = _parse_connect_rows(body.get("workspaces"))
+        _session_id, session = await _current_session(request, store, session_key)
+        reused_slugs: list[str] = []
+        levels: dict[str, Level] = {}
+        if reused_rows:
+            if session is None:
+                raise ApiError(
+                    "Your account session has expired. Enter workspace tokens to connect.",
+                    status=401,
+                )
+            saved_slugs = {
+                ws.slug
+                for ws in await anyio.to_thread.run_sync(store.user_workspaces, session.user_id)
+            }
+            for slug, level in reused_rows:
+                if slug not in saved_slugs:
+                    raise ApiError(f"Workspace '{slug}' is not saved on your account.")
+                reused_slugs.append(slug)
+                levels[slug] = level
+
+        workspaces: list[NewWorkspace] = []
+        if new_rows:
+            owner, workspaces, new_levels = await anyio.to_thread.run_sync(
+                _verify_rows, config, http_transport, new_rows
             )
-        )
+            if reused_rows and session is not None and owner.id != session.user_id:
+                raise ApiError(
+                    "The new workspace token belongs to a different OpenHEXA user than your "
+                    "saved workspaces. All tokens must be your own."
+                )
+            user_id, user_email = owner.id, owner.email
+            levels.update(new_levels)
+        elif session is not None:
+            user_id, user_email = session.user_id, session.user_email
+        else:
+            raise ApiError("Select or enter at least one workspace to connect.")
+
+        try:
+            code = await anyio.to_thread.run_sync(
+                lambda: store.complete_pending(
+                    request_id,
+                    user_id=user_id,
+                    user_email=user_email,
+                    workspaces=workspaces,
+                    reused_workspaces=reused_slugs,
+                    levels=levels,
+                )
+            )
+        except ValueError as err:
+            raise ApiError(str(err)) from None
         if code is None:
             raise ApiError("This connection request has expired.", status=404)
         # Sign the browser into `/account` so the user can adjust levels or revoke sessions.
-        session_id = await anyio.to_thread.run_sync(store.create_session, user.id, user.email)
+        session_id = await anyio.to_thread.run_sync(store.create_session, user_id, user_email)
         response = _json_ok({"redirect_url": redirect_url(code=code)})
         _set_session_cookie(response, session_key, session_id, secure=secure_cookie)
         return response
@@ -230,6 +283,168 @@ def build_web_routes(
         response.delete_cookie(SESSION_COOKIE, secure=secure_cookie, httponly=True, samesite="lax")
         return response
 
+    async def cli_workspaces(request: Request) -> Response:
+        grant_id = await _require_oauth_grant(request, store)
+        workspaces = await anyio.to_thread.run_sync(store.grant_workspaces, grant_id)
+        return _json_ok(
+            {
+                "workspaces": [
+                    {
+                        "slug": ws.slug,
+                        "name": ws.name,
+                        "level": ws.level.value,
+                        "token_rejected": ws.token_rejected,
+                    }
+                    for ws in workspaces
+                ]
+            }
+        )
+
+    async def cli_create_session(request: Request) -> Response:
+        grant_id = await _require_oauth_grant(request, store)
+        body = await _read_json_object(request)
+        workspace = _str_field(body, "workspace")
+        if not workspace:
+            raise ApiError("Provide a workspace slug.")
+        access = await anyio.to_thread.run_sync(store.workspace_access, grant_id, workspace)
+        if access is None:
+            connected = await anyio.to_thread.run_sync(store.grant_workspaces, grant_id)
+            slugs = [ws.slug for ws in connected]
+            raise ApiError(
+                f"Workspace '{workspace}' is not connected to this login. Connected workspaces: "
+                f"{format_options(slugs)}",
+                status=404,
+            )
+        raw_level = body.get("level")
+        level = access.level if raw_level is None else _parse_level(raw_level)
+        if level > access.level:
+            raise ApiError(
+                f"Workspace '{workspace}' is set to '{access.level.value}' for this client and "
+                f"does not allow '{level.value}' sessions. Raise its permission level at "
+                f"{config.public_url}/account",
+                status=403,
+            )
+        issued = await anyio.to_thread.run_sync(
+            lambda: store.create_cli_session(grant_id=grant_id, workspace=workspace, level=level)
+        )
+        return _json_ok(
+            {
+                "session_id": issued.session_id,
+                "token": issued.token,
+                "workspace": issued.workspace,
+                "level": issued.level.value,
+                "expires_at": _iso(issued.expires_at),
+            }
+        )
+
+    async def cli_revoke_session(request: Request) -> Response:
+        grant_id = await _require_oauth_grant(request, store)
+        session_id = request.path_params["session_id"]
+        revoked = await anyio.to_thread.run_sync(
+            store.revoke_grant_cli_session, grant_id, session_id
+        )
+        return _json_ok({"revoked": revoked})
+
+    async def cli_create_secret_request(request: Request) -> Response:
+        grant_id = await _require_oauth_grant(request, store)
+        body = await _read_json_object(request)
+        workspace = _str_field(body, "workspace")
+        connection = _str_field(body, "connection")
+        if not workspace or not connection:
+            raise ApiError("Provide both a workspace slug and a connection slug.")
+        access = await anyio.to_thread.run_sync(store.workspace_access, grant_id, workspace)
+        if access is None:
+            connected = await anyio.to_thread.run_sync(store.grant_workspaces, grant_id)
+            raise ApiError(
+                f"Workspace '{workspace}' is not connected to this login. Connected workspaces: "
+                f"{format_options(ws.slug for ws in connected)}",
+                status=404,
+            )
+        request_id = await anyio.to_thread.run_sync(
+            store.create_secret_request, grant_id, workspace, connection
+        )
+        return _json_ok(
+            {"id": request_id, "approve_url": f"{config.public_url}/approve/{request_id}"}
+        )
+
+    async def cli_poll_secret_request(request: Request) -> Response:
+        grant_id = await _require_oauth_grant(request, store)
+        request_id = request.path_params["request_id"]
+        status, consumed = await anyio.to_thread.run_sync(
+            store.poll_secret_request, request_id, grant_id
+        )
+        if consumed is None:
+            return _json_ok({"status": status})
+
+        def fetch() -> dict[str, Any]:
+            with Client(
+                config.openhexa_url,
+                consumed.workspace,
+                consumed.openhexa_token,
+                http_transport=http_transport,
+            ) as oh:
+                conn = oh.connections.get(consumed.connection)
+            return {
+                "slug": conn.slug,
+                "name": conn.name,
+                "type": conn.type,
+                "description": conn.description,
+                "fields": conn.values(include_secrets=True),
+            }
+
+        try:
+            connection_data = await anyio.to_thread.run_sync(fetch)
+        except OpenHexaError as err:
+            raise ApiError(str(err), status=400) from err
+        logger.info(
+            "secret pull consumed grant=%s workspace=%s connection=%s",
+            grant_id,
+            consumed.workspace,
+            consumed.connection,
+        )
+        return _json_ok({"status": "approved", "connection": connection_data})
+
+    async def get_approve(request: Request) -> Response:
+        request_id = request.path_params["request_id"]
+        _session_id, session = await _current_session(request, store, session_key)
+        if session is None:
+            return _json_ok(
+                {"authenticated": False, "openhexa_host": urlsplit(config.openhexa_url).netloc}
+            )
+        info = await anyio.to_thread.run_sync(
+            store.get_secret_request_for_user, request_id, session.user_id
+        )
+        if info is None:
+            raise ApiError(
+                "This approval request is unknown, expired, or belongs to another account.",
+                status=404,
+            )
+        return _json_ok(
+            {
+                "authenticated": True,
+                "user_email": session.user_email,
+                "client_name": _client_display(info.client_info)[0],
+                "workspace": info.workspace,
+                "connection": info.connection,
+                "status": info.status,
+            }
+        )
+
+    async def submit_approve(request: Request) -> Response:
+        session = await _require_session(request, store, session_key, allowed_origin)
+        request_id = request.path_params["request_id"]
+        body = await _read_json_object(request)
+        action = body.get("action")
+        if action not in {"approve", "deny"}:
+            raise ApiError("Expected `action` to be 'approve' or 'deny'.")
+        approved = action == "approve"
+        updated = await anyio.to_thread.run_sync(
+            lambda: store.decide_secret_request(request_id, session.user_id, approved=approved)
+        )
+        if not updated:
+            raise ApiError("This approval request has expired or was already handled.", status=404)
+        return _json_ok({"status": "approved" if approved else "denied"})
+
     async def spa_home(_request: Request) -> Response:
         return RedirectResponse(f"{config.public_url}/account", headers=SPA_HEADERS)
 
@@ -267,9 +482,22 @@ def build_web_routes(
         ),
         Route("/api/account/cli-sessions", _api(revoke_all_cli_sessions), methods=["DELETE"]),
         Route("/api/account/logout", _api(logout), methods=["POST"]),
+        Route("/api/cli/workspaces", _api(cli_workspaces), methods=["GET"]),
+        Route("/api/cli/sessions", _api(cli_create_session), methods=["POST"]),
+        Route("/api/cli/sessions/{session_id:str}", _api(cli_revoke_session), methods=["DELETE"]),
+        Route("/api/cli/secret-requests", _api(cli_create_secret_request), methods=["POST"]),
+        Route(
+            "/api/cli/secret-requests/{request_id:str}",
+            _api(cli_poll_secret_request),
+            methods=["GET"],
+        ),
+        Route("/api/approve/{request_id:str}", _api(get_approve), methods=["GET"]),
+        Route("/api/approve/{request_id:str}", _api(submit_approve), methods=["POST"]),
         Route("/", spa_home, methods=["GET"]),
         Route("/account", spa_index, methods=["GET"]),
         Route("/connect", spa_index, methods=["GET"]),
+        Route("/cli/callback", spa_index, methods=["GET"]),
+        Route("/approve/{request_id:str}", spa_index, methods=["GET"]),
         Route("/favicon.png", spa_asset, methods=["GET"]),
         Route("/logo.svg", spa_asset, methods=["GET"]),
     ]
@@ -333,6 +561,17 @@ async def _require_session(
     if session is None:
         raise ApiError("Sign in with a workspace token to manage your account.", status=401)
     return session
+
+
+async def _require_oauth_grant(request: Request, store: Store) -> str:
+    header = request.headers.get("authorization", "")
+    scheme, _, token = header.partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        raise ApiError("Missing OAuth access token. Run `hexa auth login`.", status=401)
+    access = await anyio.to_thread.run_sync(store.get_access_token, token.strip())
+    if access is None:
+        raise ApiError("Invalid or expired OAuth access token. Run `hexa auth login`.", status=401)
+    return access.grant_id
 
 
 async def _account_payload(config: Config, store: Store, session: Session | None) -> dict[str, Any]:
@@ -434,16 +673,28 @@ def _verify_rows(
     return user, workspaces, levels
 
 
-def _parse_connect_rows(raw: Any) -> list[tuple[str, str, Level]]:
+def _parse_connect_rows(
+    raw: Any,
+) -> tuple[list[tuple[str, str, Level]], list[tuple[str, Level]]]:
     if not isinstance(raw, list):
         raise ApiError("Provide a list of workspaces to connect.")
-    rows: list[tuple[str, str, Level]] = []
+    new_rows: list[tuple[str, str, Level]] = []
+    reused_rows: list[tuple[str, Level]] = []
     seen: set[str] = set()
     for item in raw:
         if not isinstance(item, dict):
             raise ApiError("Each workspace entry must be an object.")
         slug = _str_field(item, "slug")
         token = _str_field(item, "token")
+        reuse = bool(item.get("reuse"))
+        if reuse:
+            if not slug:
+                raise ApiError("Select a workspace slug to reuse.")
+            if slug in seen:
+                raise ApiError("Each workspace can only be entered once.")
+            seen.add(slug)
+            reused_rows.append((slug, _parse_level(item.get("preset", DEFAULT_LEVEL.value))))
+            continue
         if not slug and not token:
             continue
         if not slug or not token:
@@ -452,12 +703,12 @@ def _parse_connect_rows(raw: Any) -> list[tuple[str, str, Level]]:
             raise ApiError("Each workspace can only be entered once.")
         seen.add(slug)
         level = _parse_level(item.get("preset", DEFAULT_LEVEL.value))
-        rows.append((slug, token, level))
-    if not rows:
-        raise ApiError("Enter at least one workspace slug and token.")
-    if len(rows) > MAX_WORKSPACES:
+        new_rows.append((slug, token, level))
+    if not new_rows and not reused_rows:
+        raise ApiError("Select or enter at least one workspace to connect.")
+    if len(new_rows) + len(reused_rows) > MAX_WORKSPACES:
         raise ApiError(f"Connect at most {MAX_WORKSPACES} workspaces at once.")
-    return rows
+    return new_rows, reused_rows
 
 
 def _parse_workspace_levels(raw_map: Any) -> dict[str, Level | None]:

@@ -138,12 +138,14 @@ class Transport:
         *,
         timeout: float = 60,
         http_transport: httpx2.BaseTransport | None = None,
+        refresh_token: Callable[[], str] | None = None,
     ) -> None:
         self.url = url.rstrip("/")
         self.host = httpx2.URL(self.url).host or self.url
+        self._token = token
+        self._refresh_token = refresh_token
         self._api = httpx2.Client(
             base_url=f"{self.url}/",
-            headers={"Authorization": f"Bearer {token}"},
             timeout=timeout,
             transport=http_transport,
         )
@@ -158,14 +160,28 @@ class Transport:
     def query(self, query: str, variables: Mapping[str, Any] | None = None) -> dict[str, Any]:
         """Send a GraphQL request and return its `data`.
 
+        When a `refresh_token` callback is configured and the server rejects the current
+        token with HTTP 401 or `UNAUTHENTICATED`, refreshes the token once and retries.
+
         Raises:
             AuthenticationError: OpenHEXA rejected the token.
             PermissionDeniedError: OpenHEXA or the proxy denied the operation.
             APIError: The request failed, or OpenHEXA returned GraphQL errors.
         """
         try:
+            return self._query_once(query, variables)
+        except AuthenticationError:
+            if self._refresh_token is None:
+                raise
+            self._token = self._refresh_token()
+            return self._query_once(query, variables)
+
+    def _query_once(self, query: str, variables: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        try:
             response = self._api.post(
-                "graphql/", json={"query": query, "variables": dict(variables or {})}
+                "graphql/",
+                headers={"Authorization": f"Bearer {self._token}"},
+                json={"query": query, "variables": dict(variables or {})},
             )
         except httpx2.TransportError as err:
             raise APIError(f"Could not reach OpenHEXA at {self.host}: {err}") from err

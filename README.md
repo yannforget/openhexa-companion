@@ -118,7 +118,24 @@ Running pipelines locally (`hexa local run`) also requires Docker or Podman.
 
 ### Configuration
 
-Create a `.env` file in your project directory:
+**Option 1 — Sign in through OpenHEXA Companion (recommended, no tokens in `.env`):**
+
+```bash
+hexa auth login https://openhexa-companion.fly.dev
+```
+
+Then put only the workspace slug in `.env` (no `OPENHEXA_TOKEN` needed):
+
+```bash
+OPENHEXA_WORKSPACE=my-workspace
+```
+
+`hexa` and `Client.from_env()` automatically mint and refresh short-lived, guardrailed
+proxy sessions. You can adjust workspace permission levels or revoke a device anytime on
+the Companion `/account` page. Over SSH or headless machines, `hexa auth login --no-browser`
+prints a URL and accepts a one-time code from your browser.
+
+**Option 2 — Direct OpenHEXA workspace token in `.env`:**
 
 ```bash
 OPENHEXA_URL=https://app.openhexa.org
@@ -227,12 +244,15 @@ uv add git+https://github.com/yannforget/openhexa-companion
 ```python
 from openhexa.companion import Client
 
-with Client("https://app.openhexa.org", "my-workspace", token) as client:
+# Reuses OPENHEXA_TOKEN from env/.env, or your local `hexa auth login`:
+with Client.from_env() as client:
     version = client.datasets.get_version("population", "v4")
     file = client.datasets.get_file(version, "districts.csv")
     with client.datasets.read(file) as stream:
         data = stream.read()
 ```
+
+You can also pass credentials explicitly with `Client(url, workspace, token)`.
 
 The client covers datasets, workspace files, the database, saved queries, connections,
 pipelines, runs and webapps. Inside pipelines running on OpenHEXA, use the

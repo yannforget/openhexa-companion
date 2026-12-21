@@ -2,8 +2,10 @@
 
 These rules apply to `src/openhexa/companion/` outside `cli/` and `server/`.
 
-- The library never reads environment variables, `.env` files or configuration:
-  callers pass credentials explicitly.
+- `Client(url, workspace, token)` never reads environment variables, `.env`
+  files or configuration: callers pass credentials explicitly. Only the
+  explicitly named `Client.from_env()` constructor resolves credentials from
+  environment variables, `.env`, or a local `hexa auth login`.
 - A client is scoped to one workspace. Queries go through that workspace, never
   through global lookups by ID.
 - Error messages must give an agent enough context to act: what was attempted,

@@ -88,6 +88,23 @@ def fake_openhexa(revoked: set[str]) -> httpx2.MockTransport:
             return _data(_sql(body))
         if "WorkspaceFiles(" in body["query"] or "WorkspaceFile(" in body["query"]:
             return _data(_workspace_files(body, workspaces))
+        if "connectionBySlug(" in body["query"]:
+            slug = body["variables"]["slug"]
+            conn = (
+                {
+                    "slug": "dhis2",
+                    "name": "DHIS2",
+                    "type": "DHIS2",
+                    "description": "",
+                    "fields": [
+                        {"code": "url", "secret": False, "value": "https://dhis2.test"},
+                        {"code": "password", "secret": True, "value": "top-secret"},
+                    ],
+                }
+                if "cases" in workspaces and slug == "dhis2"
+                else None
+            )
+            return _data({"connectionBySlug": conn})
         if "prepareObjectDownload(" in body["query"]:
             key = body["variables"]["input"]["objectKey"]
             return _data(
@@ -1063,3 +1080,181 @@ async def _call_remaining_reads(mcp: MCPClient, workspace: str) -> list[CallTool
             results.append(source)
             break
     return results
+
+
+@pytest.mark.anyio
+async def test_cli_auth_endpoints_saved_workspace_reuse_and_revocation():
+    async with running_service() as service:
+        client, tokens = await connect(service.http, [("cases", "alice-cases")])
+        bearer = {"Authorization": f"Bearer {tokens['access_token']}"}
+
+        # List workspaces, enforce preset cap, mint and revoke a CLI session.
+        listed = await service.http.get("/api/cli/workspaces", headers=bearer)
+        assert listed.status_code == 200
+        assert listed.json()["workspaces"] == [
+            {"slug": "cases", "name": "Cases", "level": "builder", "token_rejected": False}
+        ]
+        assert (
+            await service.http.post(
+                "/api/cli/sessions", headers=bearer, json={"workspace": "cases", "level": "full"}
+            )
+        ).status_code == 403
+
+        session = (
+            await service.http.post(
+                "/api/cli/sessions", headers=bearer, json={"workspace": "cases"}
+            )
+        ).json()
+        assert session["level"] == "builder"
+        assert session["token"].startswith("hcs_")
+
+        gql_body = {
+            "query": "query($workspace: String!) { workspace(slug: $workspace) { slug } }",
+            "variables": {"workspace": "cases"},
+        }
+        assert (
+            await service.http.post(
+                "/graphql/",
+                headers={"Authorization": f"Bearer {session['token']}"},
+                json=gql_body,
+            )
+        ).status_code == 200
+
+        revoked = await service.http.delete(
+            f"/api/cli/sessions/{session['session_id']}", headers=bearer
+        )
+        assert revoked.json() == {"revoked": True}
+        assert (
+            await service.http.post(
+                "/graphql/",
+                headers={"Authorization": f"Bearer {session['token']}"},
+                json=gql_body,
+            )
+        ).status_code == 401
+
+        # Second OAuth flow from the same signed-in browser reuses saved workspaces without token.
+        connect_url, verifier = await authorize(service.http, client)
+        req_id = parse_qs(urlsplit(connect_url).query)["request"][0]
+        info = (await service.http.get("/api/connect", params={"request": req_id})).json()
+        assert info["session"] == {"user_email": "alice@example.org"}
+        assert [w["slug"] for w in info["saved_workspaces"]] == ["cases"]
+
+        # Mixing saved workspaces with another user's token is rejected.
+        mixed = await service.http.post(
+            "/api/connect",
+            headers={"Origin": PUBLIC_URL},
+            json={
+                "request": req_id,
+                "action": "connect",
+                "workspaces": [
+                    {"slug": "cases", "reuse": True, "preset": "read_only"},
+                    {"slug": "stock", "token": "bob-stock", "preset": "read_only"},
+                ],
+            },
+        )
+        assert mixed.status_code == 400
+        assert "different OpenHEXA user" in mixed.json()["error"]
+
+        reused = await service.http.post(
+            "/api/connect",
+            headers={"Origin": PUBLIC_URL},
+            json={
+                "request": req_id,
+                "action": "connect",
+                "workspaces": [{"slug": "cases", "reuse": True, "preset": "read_only"}],
+            },
+        )
+        assert reused.status_code == 200, reused.text
+        code = parse_qs(urlsplit(reused.json()["redirect_url"]).query)["code"][0]
+        tokens2 = (
+            await service.http.post(
+                "/token",
+                data={
+                    "grant_type": "authorization_code",
+                    "code": code,
+                    "redirect_uri": REDIRECT_URI,
+                    "client_id": client.client_id,
+                    "client_secret": client.client_secret,
+                    "code_verifier": verifier,
+                },
+            )
+        ).json()
+        listed2 = await service.http.get(
+            "/api/cli/workspaces",
+            headers={"Authorization": f"Bearer {tokens2['access_token']}"},
+        )
+        assert listed2.json()["workspaces"][0]["level"] == "read_only"
+
+        # Disconnecting the first grant revokes its OAuth access token immediately.
+        grants = (await service.http.get("/api/account")).json()["grants"]
+        first = next(g["id"] for g in grants if g["workspaces"]["cases"] == "builder")
+        assert (
+            await service.http.delete(
+                f"/api/account/grants/{first}", headers={"Origin": PUBLIC_URL}
+            )
+        ).status_code == 200
+        assert (await service.http.get("/api/cli/workspaces", headers=bearer)).status_code == 401
+
+
+@pytest.mark.anyio
+async def test_step_up_connection_secret_approval():
+    async with running_service() as service:
+        _client, tokens = await connect(service.http, [("cases", "alice-cases")])
+        bearer = {"Authorization": f"Bearer {tokens['access_token']}"}
+
+        # Create a pending secret request; polling returns pending until browser approves.
+        created = await service.http.post(
+            "/api/cli/secret-requests",
+            headers=bearer,
+            json={"workspace": "cases", "connection": "dhis2"},
+        )
+        assert created.status_code == 200, created.text
+        req_id = created.json()["id"]
+        assert created.json()["approve_url"] == f"{PUBLIC_URL}/approve/{req_id}"
+        assert (
+            await service.http.get(f"/api/cli/secret-requests/{req_id}", headers=bearer)
+        ).json() == {"status": "pending"}
+
+        # Signed-in browser sees details and approves once; CLI consumes secrets once.
+        info = await service.http.get(f"/api/approve/{req_id}")
+        assert info.status_code == 200
+        assert info.json()["authenticated"] is True
+        assert info.json()["connection"] == "dhis2"
+
+        approved = await service.http.post(
+            f"/api/approve/{req_id}",
+            headers={"Origin": PUBLIC_URL},
+            json={"action": "approve"},
+        )
+        assert approved.status_code == 200
+
+        pulled = await service.http.get(f"/api/cli/secret-requests/{req_id}", headers=bearer)
+        assert pulled.status_code == 200, pulled.text
+        assert pulled.json()["status"] == "approved"
+        assert pulled.json()["connection"]["fields"] == {
+            "url": "https://dhis2.test",
+            "password": "top-secret",
+        }
+        # Single-use: a second poll is expired.
+        assert (
+            await service.http.get(f"/api/cli/secret-requests/{req_id}", headers=bearer)
+        ).json() == {"status": "expired"}
+
+        # Deny flow returns denied.
+        req2 = (
+            await service.http.post(
+                "/api/cli/secret-requests",
+                headers=bearer,
+                json={"workspace": "cases", "connection": "dhis2"},
+            )
+        ).json()["id"]
+        assert (
+            await service.http.post(
+                f"/api/approve/{req2}",
+                headers={"Origin": PUBLIC_URL},
+                json={"action": "deny"},
+            )
+        ).status_code == 200
+        assert (
+            await service.http.get(f"/api/cli/secret-requests/{req2}", headers=bearer)
+        ).json() == {"status": "denied"}

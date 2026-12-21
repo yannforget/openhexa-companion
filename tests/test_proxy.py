@@ -17,7 +17,6 @@ from starlette.applications import Starlette
 import openhexa.companion as companion_pkg
 from openhexa.companion.server.config import Config, Level
 from openhexa.companion.server.proxy import (
-    BLOCKED_LIBRARY_FIELDS,
     MUTATION_RULES,
     QUERY_RULES,
     GraphQLProxy,
@@ -119,11 +118,7 @@ def test_every_library_graphql_operation_is_covered_by_proxy_rules():
                     continue
                 rules = QUERY_RULES if defn.operation == OperationType.QUERY else MUTATION_RULES
                 for sel in defn.selection_set.selections:
-                    if (
-                        isinstance(sel, FieldNode)
-                        and sel.name.value not in rules
-                        and sel.name.value not in BLOCKED_LIBRARY_FIELDS
-                    ):
+                    if isinstance(sel, FieldNode) and sel.name.value not in rules:
                         missing.append(
                             f"{modinfo.name}.{attr}:{defn.operation.value}:{sel.name.value}"
                         )
@@ -139,7 +134,6 @@ def test_every_library_graphql_operation_is_covered_by_proxy_rules():
                     and isinstance(node.args[0], ast.Constant)
                     and isinstance(field := node.args[0].value, str)
                     and field not in MUTATION_RULES
-                    and field not in BLOCKED_LIBRARY_FIELDS
                 ):
                     missing.append(f"{modinfo.name}:mutation:{field}")
     assert missing == [], f"Library GraphQL operations missing from server/proxy.py: {missing}"
@@ -210,8 +204,14 @@ async def test_proxy_scrubs_config_and_blocks_secrets_and_graph_escapes():
                 "{ workspace { database { credentials { password } } } } }"
             ),
             'query { workspace(slug: "ws-a") { database { credentials { password } } } }',
-            'query { workspace(slug: "ws-a") { connections { slug } } }',
-            'query { connectionBySlug(workspaceSlug: "ws-a", connectionSlug: "dhis2") { slug } }',
+            'query { workspace(slug: "ws-a") { connections { f: fields { code secret value } } } }',
+            'query { connectionBySlug(workspaceSlug: "ws-a", connectionSlug: "dhis2") { fields { value } } }',
+            'query { connectionBySlug(workspaceSlug: "ws-a", connectionSlug: "dhis2") { fields { secret v: value } } }',
+            'query { connectionBySlug(workspaceSlug: "ws-a", connectionSlug: "dhis2") { fields { s: secret value } } }',
+            (
+                'query { connectionBySlug(workspaceSlug: "ws-a", connectionSlug: "dhis2") '
+                "{ fields { ...V } } } fragment V on ConnectionField { value }"
+            ),
             'query { pipelines(workspaceSlug: "ws-a") { items { webhookUrl } } }',
             (
                 'query { pipelineByCode(workspaceSlug: "ws-a", code: "etl") '
@@ -355,3 +355,128 @@ async def test_proxy_returns_502_when_ownership_lookup_fails_upstream():
         )
         assert response.status_code == 502
         assert response.json()["errors"][0]["extensions"]["code"] == "UPSTREAM_ERROR"
+
+
+@pytest.mark.anyio
+async def test_proxy_scrubs_connection_secrets_and_allows_sdk_dataset_reads():
+    conn_payload = {
+        "slug": "dhis2",
+        "type": "DHIS2",
+        "fields": [
+            {"code": "url", "secret": False, "value": "https://dhis2.example.org"},
+            {"code": "password", "secret": True, "value": "super-secret"},
+        ],
+    }
+    datasets = {
+        "ds-own": ("own-ds", "ws-a"),
+        "ds-shared": ("shared-ds", "ws-partner"),
+        "ds-foreign": ("foreign-ds", "ws-other"),
+    }
+    versions = {
+        "ver-own": ("ds-own", "own-ds", "ws-a", "file-own"),
+        "ver-shared": ("ds-shared", "shared-ds", "ws-partner", "file-shared"),
+        "ver-foreign": ("ds-foreign", "foreign-ds", "ws-other", "file-foreign"),
+    }
+    file_uris = {
+        "file-own": "ds-own/ver-own/data.csv",
+        "file-shared": "ds-shared/ver-shared/data.csv",
+        "file-foreign": "ds-foreign/ver-foreign/data.csv",
+        "file-forged": "ds-own/ver-own/data.csv",  # claims ver-own, but fileByName returns file-own
+    }
+
+    def upstream(body: dict[str, Any]) -> dict[str, Any]:
+        query = body["query"]
+        variables = body.get("variables") or {}
+        if "ProxyDatasetReadable" in query:
+            slug, owner = datasets[variables["id"]]
+            return {"data": {"dataset": {"slug": slug, "workspace": {"slug": owner}}}}
+        if "ProxyVersionReadable" in query:
+            _ds_id, slug, owner, _fid = versions[variables["id"]]
+            return {
+                "data": {
+                    "datasetVersion": {"dataset": {"slug": slug, "workspace": {"slug": owner}}}
+                }
+            }
+        if "ProxyFileUri" in query:
+            return {"data": {"datasetVersionFile": {"uri": file_uris.get(variables["id"])}}}
+        if "ProxyFileVersionOwner" in query:
+            _ds_id, slug, owner, real_fid = versions[variables["id"]]
+            return {
+                "data": {
+                    "datasetVersion": {
+                        "dataset": {"slug": slug, "workspace": {"slug": owner}},
+                        "fileByName": {"id": real_fid},
+                    }
+                }
+            }
+        if "ProxySharedDataset" in query:
+            items = (
+                [{"dataset": {"slug": "shared-ds", "workspace": {"slug": "ws-partner"}}}]
+                if variables["slug"] == "shared-ds"
+                else []
+            )
+            return {"data": {"workspace": {"datasets": {"items": items}}}}
+        if "connectionBySlug" in query:
+            return {"data": {"connectionBySlug": conn_payload}}
+        if "connections" in query:
+            return {"data": {"workspace": {"connections": [conn_payload]}}}
+        if "prepareVersionFileDownload" in query:
+            return {
+                "data": {
+                    "prepareVersionFileDownload": {
+                        "success": True,
+                        "errors": [],
+                        "downloadUrl": "https://storage.test/signed",
+                    }
+                }
+            }
+        if "datasetVersion(" in query:
+            return {"data": {"datasetVersion": {"id": "ver", "files": {"items": []}}}}
+        return {"data": {"dataset": {"id": "ds", "versions": {"items": []}}}}
+
+    async with _make_proxy(
+        upstream, grant_level=Level.READ_ONLY, session_level=Level.READ_ONLY
+    ) as (
+        _store,
+        _grant,
+        token,
+        client,
+    ):
+        headers = {"Authorization": f"Bearer {token}"}
+
+        # Connections metadata allowed, secret field values scrubbed to None.
+        conn_res = await client.post(
+            "/graphql/",
+            headers=headers,
+            json={
+                "query": 'query { connectionBySlug(workspaceSlug: "ws-a", connectionSlug: "dhis2") '
+                "{ slug fields { code secret value } } }"
+            },
+        )
+        assert conn_res.status_code == 200
+        fields = {
+            f["code"]: f["value"] for f in conn_res.json()["data"]["connectionBySlug"]["fields"]
+        }
+        assert fields == {"url": "https://dhis2.example.org", "password": None}
+
+        # SDK read-only dataset/version/file download operations work for owned & shared datasets.
+        for ok_query in (
+            'query { dataset(id: "ds-own") { id } }',
+            'query { dataset(id: "ds-shared") { id } }',
+            'query { datasetVersion(id: "ver-own") { id } }',
+            'query { datasetVersion(id: "ver-shared") { id } }',
+            'mutation { prepareVersionFileDownload(input: {fileId: "file-own"}) { downloadUrl } }',
+            'mutation { prepareVersionFileDownload(input: {fileId: "file-shared"}) { downloadUrl } }',
+        ):
+            res = await client.post("/graphql/", headers=headers, json={"query": ok_query})
+            assert res.status_code == 200, f"Expected 200 for {ok_query}: {res.text}"
+
+        # Unshared foreign datasets/versions/files and forged file IDs are rejected.
+        for bad_query in (
+            'query { dataset(id: "ds-foreign") { id } }',
+            'query { datasetVersion(id: "ver-foreign") { id } }',
+            'mutation { prepareVersionFileDownload(input: {fileId: "file-foreign"}) { downloadUrl } }',
+            'mutation { prepareVersionFileDownload(input: {fileId: "file-forged"}) { downloadUrl } }',
+        ):
+            res = await client.post("/graphql/", headers=headers, json={"query": bad_query})
+            assert res.status_code == 403, f"Expected 403 for {bad_query}"

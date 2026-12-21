@@ -6,6 +6,7 @@ Every command of `hexa`, as printed by `hexa <command> --help`. Every command
 also accepts `--json` and `--help`. See the [README](../README.md#the-hexa-cli) to
 install and configure `hexa`.
 
+- [`hexa auth`](#hexa-auth): Sign in to OpenHEXA Companion and manage local logins.
 - [`hexa connections`](#hexa-connections): Read the connections of the workspace.
 - [`hexa database`](#hexa-database): Inspect and query the workspace PostgreSQL database.
 - [`hexa datasets`](#hexa-datasets): Read and publish datasets.
@@ -31,6 +32,29 @@ that did not succeed.
 
 - `--version`: Show the version and exit.
 - `--env-file FILE`: File with OPENHEXA_URL, OPENHEXA_WORKSPACE and OPENHEXA_TOKEN. Environment variables take precedence. [default: .env]
+
+## `hexa auth`
+
+Sign in to OpenHEXA Companion and manage local logins.
+
+**`hexa auth login [URL]`**
+
+Sign in to an OpenHEXA Companion server via browser OAuth.
+
+Saves a rotating OAuth refresh token in ~/.config/openhexa/auth.json so `hexa` and
+`Client.from_env()` auto-mint short-lived proxy sessions without storing OpenHEXA
+workspace tokens in .env. Revoke this device anytime on the Companion /account page.
+
+- `--name TEXT`: Label shown for this device on the Companion account page. Defaults to this hostname.
+- `--no-browser`: Print the authorization URL and paste the one-time code instead of opening a local browser callback (also used automatically over SSH).
+
+**`hexa auth status [URL]`**
+
+Show saved OpenHEXA Companion logins and connected workspaces.
+
+**`hexa auth logout [URL]`**
+
+Revoke and remove a saved Companion login (or all logins by default).
 
 ## `hexa connections`
 
@@ -271,8 +295,10 @@ them instead of the workspace, and refuses changes to the workspace unless
 Copy workspace files, dataset versions and connections into .hexa/workspace/.
 
 Each ITEM names what to copy: files/PATH (or files), datasets/DATASET (or
-datasets/DATASET@VERSION), or connections/SLUG (with secrets).
+datasets/DATASET@VERSION), or connections/SLUG (with secrets; prompts for one-time
+browser approval when signed in via Companion, or use --scaffold for local placeholders).
 
+- `--scaffold`: For connections, save non-secret fields with empty secret placeholders instead of pulling secret values.
 - `--force`: Replace local files that already exist.
 
 **`hexa local status`**

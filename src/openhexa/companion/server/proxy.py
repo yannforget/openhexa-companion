@@ -46,7 +46,8 @@ MAX_LARGE_UPLOADS = 2
 UPSTREAM_TIMEOUT = 120.0
 
 # Fields never reachable through the proxy: graph-escape edges to other workspaces, and
-# secret-bearing fields (DB passwords, connection credentials, webhook trigger tokens).
+# secret-bearing fields (DB passwords, webhook trigger tokens). Connection secret values are
+# scrubbed per field in `_scrub_node` rather than blocking connection metadata completely.
 FORBIDDEN_FIELDS = frozenset(
     {
         "organization",
@@ -57,7 +58,6 @@ FORBIDDEN_FIELDS = frozenset(
         "assistantConversations",
         "credentials",
         "readOnlyCredentials",
-        "connections",
         "webhookUrl",
     }
 )
@@ -106,15 +106,15 @@ class FieldRule:
     large_payload: bool = False
 
 
-# Library root fields intentionally blocked by the proxy (connections carry external secrets).
-BLOCKED_LIBRARY_FIELDS: frozenset[str] = frozenset({"connectionBySlug"})
-
 # Single audit table for every GraphQL query and mutation the proxy allows. Verified against
 # every library operation by `tests/test_proxy.py`. Field-specific checks (such as public
 # exposure or shared-dataset lookup) are dispatched by field name in `_evaluate_rules`.
 QUERY_RULES: dict[str, FieldRule] = {
     "me": FieldRule(Level.READ_ONLY),
     "workspace": FieldRule(Level.READ_ONLY, workspace_arg="slug"),
+    "connectionBySlug": FieldRule(Level.READ_ONLY, workspace_arg="workspaceSlug"),
+    "dataset": FieldRule(Level.READ_ONLY, ownership=("dataset_readable", "id")),
+    "datasetVersion": FieldRule(Level.READ_ONLY, ownership=("dataset_version_readable", "id")),
     "datasetLinkBySlug": FieldRule(Level.READ_ONLY),
     "pipelines": FieldRule(Level.READ_ONLY, workspace_arg="workspaceSlug"),
     "pipelineByCode": FieldRule(Level.READ_ONLY, workspace_arg="workspaceSlug"),
@@ -126,8 +126,11 @@ QUERY_RULES: dict[str, FieldRule] = {
 }
 
 MUTATION_RULES: dict[str, FieldRule] = {
-    # Read-only mutation
+    # Read-only mutations
     "prepareObjectDownload": FieldRule(Level.READ_ONLY, workspace_arg="input.workspaceSlug"),
+    "prepareVersionFileDownload": FieldRule(
+        Level.READ_ONLY, ownership=("dataset_file_readable", "input.fileId")
+    ),
     # Builder: documentation, saved queries, datasets, private files & private webapps
     "updateWorkspace": FieldRule(Level.BUILDER, workspace_arg="input.slug"),
     "updateDataset": FieldRule(Level.BUILDER, ownership=("dataset", "input.datasetId")),
@@ -409,7 +412,11 @@ def parse_request(body: Mapping[str, Any]) -> tuple[OperationType, list[Selected
         if name.startswith("__"):
             raise ProxyRejectedError(f"GraphQL introspection field '{name}' is not allowed")
         _check_nested_selections(
-            selection.selection_set, fragments, seen=frozenset(), slug_only=False
+            selection.selection_set,
+            fragments,
+            seen=frozenset(),
+            slug_only=False,
+            in_connection=name == "connectionBySlug",
         )
         args = {
             arg.name.value: value_from_ast_untyped(arg.value, variables)
@@ -460,6 +467,7 @@ def _check_nested_selections(
     *,
     seen: frozenset[str],
     slug_only: bool,
+    in_connection: bool = False,
 ) -> None:
     if selection_set is None:
         return
@@ -476,15 +484,26 @@ def _check_nested_selections(
                 raise ProxyRejectedError(f"GraphQL field '{name}' is not allowed by the proxy")
             if name in SCRUBBED_FIELDS and selection.alias is not None:
                 raise ProxyRejectedError(f"Aliasing field '{name}' is not allowed by the proxy")
+            if in_connection and name == "fields":
+                if selection.alias is not None:
+                    raise ProxyRejectedError(
+                        "Aliasing connection 'fields' is not allowed by the proxy"
+                    )
+                _check_connection_fields(selection.selection_set, fragments, seen=seen)
             _check_nested_selections(
                 selection.selection_set,
                 fragments,
                 seen=seen,
                 slug_only=slug_only or name == "workspace",
+                in_connection=in_connection or name == "connections",
             )
         elif isinstance(selection, InlineFragmentNode):
             _check_nested_selections(
-                selection.selection_set, fragments, seen=seen, slug_only=slug_only
+                selection.selection_set,
+                fragments,
+                seen=seen,
+                slug_only=slug_only,
+                in_connection=in_connection,
             )
         elif isinstance(selection, FragmentSpreadNode):
             frag_name = selection.name.value
@@ -502,7 +521,50 @@ def _check_nested_selections(
                 fragments,
                 seen=seen | {frag_name},
                 slug_only=slug_only,
+                in_connection=in_connection,
             )
+
+
+def _check_connection_fields(
+    selection_set: SelectionSetNode | None,
+    fragments: dict[str, FragmentDefinitionNode],
+    *,
+    seen: frozenset[str],
+) -> None:
+    """Ensure connection `fields` never bypass secret scrubbing via aliases or missing `secret`."""
+    selected: set[str] = set()
+
+    def collect(nodes: SelectionSetNode | None, visited: frozenset[str]) -> None:
+        if nodes is None:
+            return
+        for node in nodes.selections:
+            if isinstance(node, FieldNode):
+                name = node.name.value
+                if name in {"secret", "value"} and node.alias is not None:
+                    raise ProxyRejectedError(
+                        f"Aliasing connection field '{name}' is not allowed by the proxy"
+                    )
+                selected.add(name)
+            elif isinstance(node, InlineFragmentNode):
+                collect(node.selection_set, visited)
+            elif isinstance(node, FragmentSpreadNode):
+                frag_name = node.name.value
+                if frag_name in visited:
+                    raise ProxyRejectedError(
+                        f"Cyclic fragment '{frag_name}'", code="BAD_REQUEST", status=400
+                    )
+                fragment = fragments.get(frag_name)
+                if fragment is None:
+                    raise ProxyRejectedError(
+                        f"Unknown fragment '{frag_name}'", code="BAD_REQUEST", status=400
+                    )
+                collect(fragment.selection_set, visited | {frag_name})
+
+    collect(selection_set, seen)
+    if "value" in selected and "secret" not in selected:
+        raise ProxyRejectedError(
+            "Connection field 'value' requires selecting 'secret' alongside it"
+        )
 
 
 def _evaluate_rules(
@@ -651,6 +713,15 @@ def _scrub_node(node: Any) -> None:
         for key, value in list(node.items()):
             if key in SCRUBBED_FIELDS:
                 node[key] = None
+            elif key == "fields" and isinstance(value, list):
+                for item in value:
+                    if (
+                        isinstance(item, dict)
+                        and "value" in item
+                        and item.get("secret") is not False
+                    ):
+                        item["value"] = None
+                    _scrub_node(item)
             else:
                 _scrub_node(value)
 

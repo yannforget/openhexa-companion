@@ -16,7 +16,13 @@ export interface ConnectRequestData {
   openhexa_url: string;
   default_preset: PresetId;
   presets: PresetInfo[];
+  session: { user_email: string } | null;
+  saved_workspaces: StoredWorkspace[];
 }
+
+export type ConnectWorkspaceInput =
+  | { slug: string; token: string; preset: PresetId }
+  | { slug: string; reuse: true; preset: PresetId };
 
 export interface StoredWorkspace {
   slug: string;
@@ -75,7 +81,7 @@ export function fetchConnectRequest(requestId: string): Promise<ConnectRequestDa
 export function submitConnect(body: {
   request: string;
   action: "connect" | "cancel";
-  workspaces?: Array<{ slug: string; token: string; preset: PresetId }>;
+  workspaces?: ConnectWorkspaceInput[];
 }): Promise<{ redirect_url: string }> {
   return requestJson<{ redirect_url: string }>("/api/connect", {
     method: "POST",
@@ -127,6 +133,30 @@ export function revokeCliSession(sessionId: string): Promise<AccountData> {
 
 export function revokeAllCliSessions(): Promise<AccountData> {
   return requestJson<AccountData>("/api/account/cli-sessions", { method: "DELETE" });
+}
+
+export interface SecretApproveData {
+  authenticated: boolean;
+  openhexa_host?: string;
+  user_email?: string;
+  client_name?: string;
+  workspace?: string;
+  connection?: string;
+  status?: "pending" | "approved" | "denied";
+}
+
+export function fetchApproveRequest(requestId: string): Promise<SecretApproveData> {
+  return requestJson<SecretApproveData>(`/api/approve/${encodeURIComponent(requestId)}`);
+}
+
+export function submitApprove(
+  requestId: string,
+  action: "approve" | "deny",
+): Promise<{ status: "approved" | "denied" }> {
+  return requestJson<{ status: "approved" | "denied" }>(
+    `/api/approve/${encodeURIComponent(requestId)}`,
+    { method: "POST", body: JSON.stringify({ action }) },
+  );
 }
 
 export function logout(): Promise<AccountData> {

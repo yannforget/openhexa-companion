@@ -422,3 +422,112 @@ def test_pull_files_and_datasets_from_demo_workspace(
     versions = list((LOCAL / "datasets/demo-monthly-sales-parquet").iterdir())
     assert len(versions) == 1
     assert any(versions[0].iterdir())
+
+
+def test_local_run_mints_and_revokes_scoped_proxy_session(
+    run_project: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import importlib
+
+    from openhexa.companion.auth import CachedSession, ResolvedCredentials
+    from openhexa.companion.cli.common import LazyClient
+
+    local_mod = importlib.import_module("openhexa.companion.cli.local")
+
+    _fake_engine(run_project / "bin", "docker", has_image=True)
+    monkeypatch.setattr(
+        LazyClient,
+        "config",
+        lambda _self: ResolvedCredentials(
+            url="https://companion.test",
+            workspace="ws",
+            token="hcs_cached",
+            is_companion_login=True,
+        ),
+    )
+
+    minted: list[str | None] = []
+    revoked: list[str] = []
+    seen_tokens: list[str] = []
+
+    def fake_mint(url: str, workspace: str, *, level: str | None = None, cache: bool = True):
+        assert url == "https://companion.test"
+        assert workspace == "ws"
+        assert cache is False
+        minted.append(level)
+        return CachedSession(
+            session_id=f"sess-{level}",
+            token=f"hcs_{level}",
+            workspace=workspace,
+            level=level or "read_only",
+            expires_at=9999999999,
+        )
+
+    def fake_run(_engine: Any, _cmd: Any, _name: Any, settings: dict[str, Any], **_kw: Any):
+        seen_tokens.append(settings["token"])
+        return 0, False
+
+    monkeypatch.setattr(local_mod, "mint_session", fake_mint)
+    monkeypatch.setattr(local_mod, "revoke_session", lambda _u, sid: revoked.append(sid) or True)
+    monkeypatch.setattr(local_mod, "_run_container", fake_run)
+
+    default_res = _invoke("local", "run", "pipe")
+    write_res = _invoke("local", "run", "pipe", "--allow-remote-writes")
+
+    assert default_res.exit_code == 0, default_res.output
+    assert write_res.exit_code == 0, write_res.output
+    assert minted == ["read_only", "builder"]
+    assert seen_tokens == ["hcs_read_only", "hcs_builder"]
+    assert revoked == ["sess-read_only", "sess-builder"]
+
+
+def test_pull_connection_scaffold_and_step_up_approval(
+    project: Path, fake_openhexa: FakeOpenHexa, monkeypatch: pytest.MonkeyPatch
+):
+    import importlib
+    import stat
+
+    from openhexa.companion.auth import ResolvedCredentials
+    from openhexa.companion.cli.common import LazyClient
+
+    local_mod = importlib.import_module("openhexa.companion.cli.local")
+    fake_openhexa(_connection(None))
+
+    # --scaffold writes non-secret values + empty placeholders with 0600 permissions.
+    scaffolded = _invoke("local", "pull", "connections/dhis2", "--scaffold")
+    assert scaffolded.exit_code == 0, scaffolded.output
+    target = LOCAL / "connections/dhis2.json"
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    assert json.loads(target.read_text())["fields"] == {"url": "https://dhis2.test", "password": ""}
+
+    # Companion login triggers step-up approval when secrets are scrubbed by the proxy.
+    orig_get = LazyClient.get
+
+    def get_with_companion_config(self: LazyClient) -> Any:
+        self._config = ResolvedCredentials(
+            url="https://companion.test",
+            workspace="ws",
+            token="hcs_tok",
+            is_companion_login=True,
+        )
+        return orig_get(self)
+
+    monkeypatch.setattr(LazyClient, "get", get_with_companion_config)
+    monkeypatch.setattr(
+        local_mod,
+        "pull_connection_secrets",
+        lambda url, ws, slug, **_kw: {
+            "slug": slug,
+            "name": "DHIS2",
+            "type": "DHIS2",
+            "description": "",
+            "fields": {"url": "https://dhis2.test", "password": "approved-secret"},
+        },
+    )
+    approved = _invoke("local", "pull", "connections/dhis2", "--force")
+    assert approved.exit_code == 0, approved.output
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    assert json.loads(target.read_text())["fields"] == {
+        "url": "https://dhis2.test",
+        "password": "approved-secret",
+    }

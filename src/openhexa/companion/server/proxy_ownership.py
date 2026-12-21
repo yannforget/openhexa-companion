@@ -70,6 +70,22 @@ class OwnershipVerifier:
                 return await self._dataset_shared_with_workspace(
                     auth, check.owner_workspace or "", check.identifier
                 )
+            case "dataset_readable":
+                data = await self._query(auth, _DATASET_READABLE, {"id": check.identifier})
+                return await self._dataset_readable(
+                    auth,
+                    _slug(data, "dataset", "workspace", "slug"),
+                    _slug(data, "dataset", "slug"),
+                )
+            case "dataset_version_readable":
+                data = await self._query(auth, _DATASET_VERSION_READABLE, {"id": check.identifier})
+                return await self._dataset_readable(
+                    auth,
+                    _slug(data, "datasetVersion", "dataset", "workspace", "slug"),
+                    _slug(data, "datasetVersion", "dataset", "slug"),
+                )
+            case "dataset_file_readable":
+                return await self._dataset_file_readable(auth, check.identifier)
             case _:
                 raise ValueError(f"Unknown ownership check kind: {check.kind}")
 
@@ -96,6 +112,38 @@ class OwnershipVerifier:
             and ds.get("targetId") == target_id
             and _slug(ds, "workspace", "slug") == auth.workspace
             for item in items
+        )
+
+    async def _dataset_readable(
+        self, auth: CliSessionAuth, owner: str | None, slug: str | None
+    ) -> bool:
+        if not owner:
+            return False
+        if owner == auth.workspace:
+            return True
+        if not slug:
+            return False
+        return await self._dataset_shared_with_workspace(auth, owner, slug)
+
+    async def _dataset_file_readable(self, auth: CliSessionAuth, file_id: str) -> bool:
+        # `DatasetVersionFile` has no `datasetVersion` edge in GraphQL, but its server-computed
+        # `uri` has the form `<dataset_id>/<version_id>/<relative_path>`. Verify both the file ID
+        # under that version and that its dataset is owned by or shared with `auth.workspace`.
+        data = await self._query(auth, _DATASET_FILE_URI, {"id": file_id})
+        uri = _slug(data, "datasetVersionFile", "uri")
+        if not uri:
+            return False
+        parts = uri.split("/", 2)
+        if len(parts) != 3 or not parts[1] or not parts[2]:
+            return False
+        _dataset_id, version_id, name = parts
+        ver = await self._query(auth, _DATASET_FILE_OWNER, {"id": version_id, "name": name})
+        if _slug(ver, "datasetVersion", "fileByName", "id") != file_id:
+            return False
+        return await self._dataset_readable(
+            auth,
+            _slug(ver, "datasetVersion", "dataset", "workspace", "slug"),
+            _slug(ver, "datasetVersion", "dataset", "slug"),
         )
 
     async def _dataset_shared_with_workspace(
@@ -183,4 +231,17 @@ _SHARED_DATASET_CHECK = (
     "query ProxySharedDataset($workspace: String!, $slug: String!) "
     "{ workspace(slug: $workspace) { datasets(query: $slug, perPage: 10000) "
     "{ items { dataset { slug workspace { slug } } } } } }"
+)
+_DATASET_READABLE = (
+    "query ProxyDatasetReadable($id: ID!) { dataset(id: $id) { slug workspace { slug } } }"
+)
+_DATASET_VERSION_READABLE = (
+    "query ProxyVersionReadable($id: ID!) "
+    "{ datasetVersion(id: $id) { dataset { slug workspace { slug } } } }"
+)
+_DATASET_FILE_URI = "query ProxyFileUri($id: ID!) { datasetVersionFile(id: $id) { uri } }"
+_DATASET_FILE_OWNER = (
+    "query ProxyFileVersionOwner($id: ID!, $name: String!) "
+    "{ datasetVersion(id: $id) { dataset { slug workspace { slug } } "
+    "fileByName(name: $name) { id } } }"
 )
