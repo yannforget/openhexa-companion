@@ -27,7 +27,7 @@ from collections.abc import Callable, Iterable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import IO, Any
+from typing import Any
 
 import click
 
@@ -63,50 +63,6 @@ INTERRUPT_GRACE = 10
 INTERRUPTED_EXIT_CODE = 130
 
 
-@dataclass(frozen=True)
-class _Download:
-    """A file to write in the local copy, with a function returning its content."""
-
-    target: Path
-    size: int
-    content: Callable[[], Iterable[bytes]]
-
-
-@dataclass
-class _Copy:
-    """The local copy of an item that `pull` writes, and its JSON."""
-
-    item: str
-    local_path: Path
-    downloads: list[_Download]
-    details: dict[str, Any] = field(default_factory=dict)
-    folder: bool = False
-
-    def to_json(self) -> dict[str, Any]:
-        return {
-            "item": self.item,
-            "local_path": str(self.local_path),
-            **self.details,
-            "files": [{"local_path": str(d.target), "size": d.size} for d in self.downloads],
-        }
-
-
-@dataclass(frozen=True)
-class _Engine:
-    """A container engine command, such as `docker` or `distrobox-host-exec podman`."""
-
-    command: list[str]
-    podman: bool
-    selinux: bool
-
-
-@dataclass(frozen=True)
-class _Mount:
-    host: Path
-    container: str
-    writable: bool
-
-
 @click.group()
 def local() -> None:
     """Run pipelines locally and manage the local copy of the workspace.
@@ -128,19 +84,32 @@ def pull(client: LazyClient, items: tuple[str, ...], force: bool, as_json: bool)
     Each ITEM names what to copy: files/PATH (or files), datasets/DATASET (or
     datasets/DATASET@VERSION), or connections/SLUG (with secrets).
     """
+    parsed = []
     for item in items:
-        kind, name = _split(item)
+        kind, name = _parse_item(item)
         if kind != "files" and not name:
             raise click.UsageError(f"Name the {kind[:-1]} to pull, such as {kind}/SLUG")
+        parsed.append((item, kind, name))
+
     library = client.get()
-    copies = [_resolve(library, item) for item in items]
+    copies: list[_Copy] = []
+    for item, kind, name in parsed:
+        if kind == "files":
+            copies.append(_resolve_files(library, item, name))
+        elif kind == "datasets":
+            copies.append(_resolve_dataset(library, item, name))
+        else:
+            copies.append(_resolve_connection(library, item, name))
+
+    # Deduplicate overlapping targets and check for overwrites before writing anything.
     seen: set[Path] = set()
     for copy in copies:
         copy.downloads = [d for d in copy.downloads if d.target not in seen]
         seen.update(d.target for d in copy.downloads)
     check_targets((d.target for copy in copies for d in copy.downloads), force=force)
+
     for copy in copies:
-        _local_workspace(_split(copy.item)[0])
+        _ensure_local_dir(copy.kind)
         if copy.folder:
             copy.local_path.mkdir(parents=True, exist_ok=True)
         for download in copy.downloads:
@@ -204,7 +173,7 @@ def status(as_json: bool) -> None:
 def clean(item: str | None, yes: bool, as_json: bool) -> None:
     """Delete the local copy of ITEM, or the whole local copy by default."""
     if item:
-        kind, name = _split(item)
+        kind, name = _parse_item(item)
         if not name:
             target = LOCAL_WORKSPACE / kind
         elif kind == "datasets":
@@ -284,6 +253,7 @@ def run(
     local copies from .hexa/workspace/ and everything else from the workspace; remote
     writes are blocked unless --allow-remote-writes is given.
     """
+    # Check inputs, container engine, and image availability.
     parameters = read_parameters(params, params_file)
     files = source_files(source)
     config = client.config()
@@ -304,6 +274,7 @@ def run(
     except subprocess.CalledProcessError:
         present = False
 
+    # Resolve which local dataset/connection copies to mount.
     ignored = set(ignore_local)
     datasets_path = LOCAL_WORKSPACE / "datasets"
     datasets = (
@@ -334,6 +305,7 @@ def run(
         else "Remote writes: refused (--allow-remote-writes to allow)"
     )
 
+    # Build the container command and mounts; stop here on --dry-run.
     cache_base = (
         Path.home() / "Library" / "Caches"
         if sys.platform == "darwin"
@@ -341,16 +313,16 @@ def run(
     )
     run_id = uuid.uuid4().hex[:12]
     run_dir = cache_base / "openhexa-companion" / "runs" / run_id
-    mounts = [
-        _Mount(run_dir / "pipeline", "/home/jovyan/pipeline", writable=False),
-        _Mount(LOCAL_WORKSPACE.absolute() / "files", "/home/jovyan/workspace", writable=True),
-        _Mount(run_dir / "runtime", "/hexa/runtime", writable=False),
-        _Mount(run_dir / "run", "/hexa/run", writable=True),
+    mounts: list[tuple[Path, str, bool]] = [
+        (run_dir / "pipeline", "/home/jovyan/pipeline", False),
+        (LOCAL_WORKSPACE.absolute() / "files", "/home/jovyan/workspace", True),
+        (run_dir / "runtime", "/hexa/runtime", False),
+        (run_dir / "run", "/hexa/run", True),
     ]
     if datasets:
-        mounts.append(_Mount(datasets.absolute(), "/hexa/workspace/datasets", writable=True))
+        mounts.append((datasets.absolute(), "/hexa/workspace/datasets", True))
     if connections:
-        mounts.append(_Mount(connections.absolute(), "/hexa/workspace/connections", writable=False))
+        mounts.append((connections.absolute(), "/hexa/workspace/connections", False))
     name = f"hexa-run-{run_id}"
     command = _container_command(engine, chosen, name, mounts)
     if dry_run:
@@ -360,9 +332,11 @@ def run(
         click.echo(shlex.join(command))
         return
 
+    # Pull the image if needed and stage pipeline files + runtime.py in run_dir.
     if not present:
         note(f"Pulling {chosen}: several GB, once. Later runs reuse it.")
         try:
+            # No timeout: pulling a multi-GB image over a slow link can take minutes.
             subprocess.run(
                 [*engine.command, "pull", "--platform", "linux/amd64", chosen], check=True
             )
@@ -372,7 +346,7 @@ def run(
                 "your connection, or pass a local image with --image."
             ) from err
 
-    _local_workspace("files")
+    _ensure_local_dir("files")
     for path in files:
         target = run_dir / "pipeline" / path.relative_to(source)
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -381,6 +355,7 @@ def run(
     shutil.copy2(RUNTIME, run_dir / "runtime" / "runtime.py")
     (run_dir / "run").mkdir()
 
+    # Run the container and read the summary it wrote on exit.
     settings = {
         "openhexa_url": config.url,
         "token": config.token,
@@ -418,6 +393,44 @@ def run(
         _print_summary(summary, datasets)
     if exit_code:
         raise click.exceptions.Exit(exit_code)
+
+
+@dataclass(frozen=True)
+class _Download:
+    """A file to write in the local copy, with a function returning its content."""
+
+    target: Path
+    size: int
+    content: Callable[[], Iterable[bytes]]
+
+
+@dataclass
+class _Copy:
+    """The local copy of an item that `pull` writes, and its JSON."""
+
+    item: str
+    kind: str
+    local_path: Path
+    downloads: list[_Download]
+    details: dict[str, Any] = field(default_factory=dict)
+    folder: bool = False
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "item": self.item,
+            "local_path": str(self.local_path),
+            **self.details,
+            "files": [{"local_path": str(d.target), "size": d.size} for d in self.downloads],
+        }
+
+
+@dataclass(frozen=True)
+class _Engine:
+    """A container engine command, such as `docker` or `distrobox-host-exec podman`."""
+
+    command: list[str]
+    podman: bool
+    selinux: bool
 
 
 def _find_engine(choice: str | None) -> _Engine:
@@ -463,6 +476,7 @@ def _find_engine(choice: str | None) -> _Engine:
             )
             options = info.stdout
         except subprocess.CalledProcessError:
+            # Some Docker setups (e.g. Docker Desktop) don't expose SecurityOptions; no SELinux.
             options = ""
         return _Engine(command, podman=False, selinux="selinux" in options)
 
@@ -494,26 +508,23 @@ def _find_engine(choice: str | None) -> _Engine:
 
 
 def _choose_image(option: str | None, workspace: Workspace) -> tuple[str, str]:
-    """Return the image to run, fully qualified, and why it was chosen."""
+    """Return the fully qualified image to run and why it was chosen."""
     if option:
-        return _qualified(option), "--image"
-    if workspace.docker_image:
-        return _qualified(workspace.docker_image), "the workspace's image"
-    reason = (
-        "default: the workspace sets none, and hosted runs use the instance's default, "
-        "which may differ"
-    )
-    return _qualified(DEFAULT_IMAGE), reason
-
-
-def _qualified(image: str) -> str:
-    """Prefix Docker Hub to an image without registry, since Podman may not guess it."""
-    if re.fullmatch(r"(sha256:)?[0-9a-f]{12,64}", image):
-        return image
-    first, _, rest = image.partition("/")
-    if rest and ("." in first or ":" in first or first == "localhost"):
-        return image
-    return f"docker.io/{image}" if rest else f"docker.io/library/{image}"
+        image, reason = option, "--image"
+    elif workspace.docker_image:
+        image, reason = workspace.docker_image, "the workspace's image"
+    else:
+        image = DEFAULT_IMAGE
+        reason = (
+            "default: the workspace sets none, and hosted runs use the instance's default, "
+            "which may differ"
+        )
+    # Prefix Docker Hub when no registry is given, since Podman may not guess it.
+    if not re.fullmatch(r"(sha256:)?[0-9a-f]{12,64}", image):
+        first, _, rest = image.partition("/")
+        if not (rest and ("." in first or ":" in first or first == "localhost")):
+            image = f"docker.io/{image}" if rest else f"docker.io/library/{image}"
+    return image, reason
 
 
 def _check_connections(folder: Path) -> None:
@@ -545,7 +556,9 @@ def _check_connections(folder: Path) -> None:
             )
 
 
-def _container_command(engine: _Engine, image: str, name: str, mounts: list[_Mount]) -> list[str]:
+def _container_command(
+    engine: _Engine, image: str, name: str, mounts: list[tuple[Path, str, bool]]
+) -> list[str]:
     """Build the engine command starting the run; the token is never part of it."""
     command = [
         *engine.command,
@@ -565,9 +578,9 @@ def _container_command(engine: _Engine, image: str, name: str, mounts: list[_Mou
         command.append("--userns=keep-id:uid=1000,gid=100")
     elif sys.platform == "linux":
         command += ["--user", f"{os.getuid()}:{os.getgid()}", "--group-add", "users"]
-    for mount in mounts:
-        options = ["rw" if mount.writable else "ro"] + (["z"] if engine.selinux else [])
-        command += ["--volume", f"{mount.host}:{mount.container}:{','.join(options)}"]
+    for host, container, writable in mounts:
+        options = ["rw" if writable else "ro"] + (["z"] if engine.selinux else [])
+        command += ["--volume", f"{host}:{container}:{','.join(options)}"]
     return [*command, image, "/hexa/runtime/runtime.py"]
 
 
@@ -589,18 +602,29 @@ def _run_container(
         errors="replace",
         start_new_session=True,
     )
-    stdin = process.stdin
-    if stdin is None:
+    if process.stdin is None:
         raise RuntimeError("The engine was started without stdin")
     try:
-        stdin.write(json.dumps(settings) + "\n")
-        stdin.close()
+        process.stdin.write(json.dumps(settings) + "\n")
+        process.stdin.close()
     except BrokenPipeError:
+        # Container exited before reading stdin; let the reader flush its error output.
         pass
-    reader = threading.Thread(target=_copy, args=(process.stdout, quiet_stdout), daemon=True)
+
+    def forward_output() -> None:
+        for line in process.stdout or ():
+            click.echo(line, nl=False, err=quiet_stdout)
+
+    reader = threading.Thread(target=forward_output, daemon=True)
     reader.start()
+
+    def wait_and_join(timeout: float | None = None) -> int:
+        code = process.wait(timeout=timeout)
+        reader.join()
+        return code
+
     try:
-        return _wait(process, reader), False
+        return wait_and_join(), False
     except KeyboardInterrupt:
         note("Interrupting the run...")
         try:
@@ -614,7 +638,7 @@ def _run_container(
             # The container may already have exited before the signal arrived.
             pass
         try:
-            return _wait(process, reader, timeout=INTERRUPT_GRACE), True
+            return wait_and_join(timeout=INTERRUPT_GRACE), True
         except subprocess.TimeoutExpired:
             note("The pipeline did not stop: stopping its container.")
             try:
@@ -625,8 +649,9 @@ def _run_container(
                     timeout=ENGINE_TIMEOUT,
                 )
             except subprocess.CalledProcessError:
+                # The container may already have exited before `stop` ran.
                 pass
-            return _wait(process, reader), True
+            return wait_and_join(), True
 
 
 def _print_summary(summary: dict[str, Any], datasets: Path | None) -> None:
@@ -656,7 +681,7 @@ def _print_summary(summary: dict[str, Any], datasets: Path | None) -> None:
         note("  Refused remote writes: " + ", ".join(summary["refused"]))
 
 
-def _local_workspace(kind: str) -> Path:
+def _ensure_local_dir(kind: str) -> Path:
     """Create `.hexa/workspace/<kind>` and write `.hexa/workspace/.gitignore` if absent."""
     folder = LOCAL_WORKSPACE / kind
     folder.mkdir(parents=True, exist_ok=True)
@@ -678,7 +703,7 @@ def _local_versions(dataset: Path) -> list[str]:
     )
 
 
-def _split(item: str) -> tuple[str, str]:
+def _parse_item(item: str) -> tuple[str, str]:
     kind, _, name = item.strip("/").partition("/")
     if kind not in KINDS:
         raise click.UsageError(
@@ -686,15 +711,6 @@ def _split(item: str) -> tuple[str, str]:
             "such as datasets/population"
         )
     return kind, name
-
-
-def _resolve(library: Client, item: str) -> _Copy:
-    kind, name = _split(item)
-    if kind == "files":
-        return _resolve_files(library, item, name)
-    if kind == "datasets":
-        return _resolve_dataset(library, item, name)
-    return _resolve_connection(library, item, name)
 
 
 def _resolve_files(library: Client, item: str, path: str) -> _Copy:
@@ -709,7 +725,7 @@ def _resolve_files(library: Client, item: str, path: str) -> _Copy:
         for f in listed
     ]
     target = local_path(root, found.path) if found else root
-    return _Copy(item, target, downloads, folder=found is None or found.is_directory)
+    return _Copy(item, "files", target, downloads, folder=found is None or found.is_directory)
 
 
 def _resolve_dataset(library: Client, item: str, name: str) -> _Copy:
@@ -739,7 +755,12 @@ def _resolve_dataset(library: Client, item: str, name: str) -> _Copy:
         for f in library.datasets.list_files(version)
     ]
     return _Copy(
-        item, folder, downloads, {"dataset": version.dataset, "version": version.name}, folder=True
+        item,
+        "datasets",
+        folder,
+        downloads,
+        {"dataset": version.dataset, "version": version.name},
+        folder=True,
     )
 
 
@@ -756,7 +777,13 @@ def _resolve_connection(library: Client, item: str, slug: str) -> _Copy:
     content = json.dumps(connection_json(connection, show_secrets=True), indent=2) + "\n"
     target = local_path(LOCAL_WORKSPACE / "connections", f"{connection.slug}.json")
     download = _Download(target, len(content.encode()), lambda: [content.encode()])
-    return _Copy(item, target, [download], {"connection": connection.slug, "type": connection.type})
+    return _Copy(
+        item,
+        "connections",
+        target,
+        [download],
+        {"connection": connection.slug, "type": connection.type},
+    )
 
 
 def _stream_reader[T](
@@ -773,16 +800,3 @@ def _files_in(folder: Path) -> list[tuple[Path, int]]:
     if not folder.is_dir():
         return []
     return [(p, p.stat().st_size) for p in folder.rglob("*") if p.is_file()]
-
-
-def _copy(source: IO[str] | None, to_stderr: bool) -> None:
-    for line in source or ():
-        click.echo(line, nl=False, err=to_stderr)
-
-
-def _wait(
-    process: subprocess.Popen[str], reader: threading.Thread, timeout: float | None = None
-) -> int:
-    code = process.wait(timeout=timeout)
-    reader.join()
-    return code
