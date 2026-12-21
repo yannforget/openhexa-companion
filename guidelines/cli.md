@@ -3,9 +3,9 @@
 These rules apply to `src/openhexa/companion/cli/`. They keep the `hexa` commands
 predictable for people and agents.
 
-- Commands are `hexa <noun> <verb>`. Nouns are OpenHEXA objects in the plural, such as
-  `datasets`, `pipelines` and `runs`, plus `local` for the local copy of the workspace.
-  `search` is the only top-level verb.
+- Commands are `hexa <noun> <verb>`. Nouns are plural OpenHEXA objects (`datasets`,
+  `files`, `queries`, `connections`, `pipelines`, `runs`, `webapps`), plus singular
+  `workspace`, `database`, `local`, and `auth`. `search` is the only top-level verb.
 - Reuse the existing verbs before inventing new ones:
   - `list`, `show`, `create`, `update` and `delete` mean what they say.
   - `upload` and `download` copy files.

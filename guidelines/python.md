@@ -5,13 +5,8 @@
 - Manage dependencies with `uv add` / `uv add --dev` (never `pip` or manual
   edits to `pyproject.toml`). Keep runtime dependencies minimal; adding one
   requires user approval.
-- For Python changes (skip on docs-only or discussion-only tasks), run:
-  ```bash
-  uv run pytest -q
-  uv run ruff format .
-  uv run ruff check .
-  uv run pyrefly check
-  ```
+- Run the test, format, lint, and type checks (see `AGENTS.md`) on Python changes;
+  skip them on docs-only or discussion-only tasks.
 - Do not edit `[tool.ruff]` or use `--unsafe-fixes`. `pyrefly check` must
   report zero errors. Always name specific rules on `# noqa` or
   `# pyrefly: ignore`.

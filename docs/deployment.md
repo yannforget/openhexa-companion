@@ -1,7 +1,8 @@
-# Deploying the MCP server
+# Deploying the Companion server
 
-The MCP server is a Python web service. It must be reachable over HTTPS from the
-internet, since AI clients call it from their own servers.
+The Companion server is a Python web service providing OAuth sign-in, the remote MCP
+endpoint, the GraphQL proxy for `hexa`, and the sign-in and account web UI. It must be
+reachable over HTTPS from the internet so AI clients and `hexa auth login` can reach it.
 
 ## Running
 

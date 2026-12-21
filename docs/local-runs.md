@@ -61,8 +61,10 @@ hexa local pull connections/dhis2-prod
 ```
 
 You can also add, edit or remove copies by hand, for example to point a connection at a
-test server. `hexa local status` shows what the folder holds, and `hexa local clean`
-removes copies.
+test server. When signed in via `hexa auth login`, pulling a connection prompts for
+one-time browser approval before fetching secret values (pass `--scaffold` to write
+non-secret fields with empty placeholders instead). `hexa local status` shows what the
+folder holds, and `hexa local clean` removes copies.
 
 ## What the pipeline sees
 
@@ -70,14 +72,16 @@ removes copies.
 | --- | --- | --- |
 | Workspace files | Read and written locally | Not available |
 | Datasets | Read locally; new versions are written locally | Read from the workspace |
-| Connections | Read locally | Read from the workspace |
+| Connections | Read locally | Read from the workspace (secret fields are omitted when signed in through Companion; pull the connection locally if the pipeline needs secrets) |
 
 `--ignore-local datasets`, `--ignore-local connections`, or `--ignore-local all` read
 from the workspace even when a local copy exists.
 
 Changes to the workspace, such as creating a dataset or a version of a remote dataset,
-are refused unless you pass `--allow-remote-writes`. To publish a version the pipeline
-created locally:
+are refused unless you pass `--allow-remote-writes`. When signed in through Companion
+(`hexa auth login`), `hexa local run` mints a short-lived proxy session for the container
+(capped by your workspace's permission level; see [Access and permissions](access.md))
+and revokes it when the run finishes. To publish a version the pipeline created locally:
 
 ```bash
 hexa datasets publish population .hexa/workspace/datasets/population/v5 --version v5
