@@ -1,33 +1,21 @@
-"""Standalone in-container runtime and local OpenHEXA API for `hexa local run`.
+"""In-container runner and local OpenHEXA stand-in for `hexa local run`.
 
-This single file is copied into the pipeline container image (which does not have
-`openhexa-companion` installed), so it uses only the standard library and `graphql-core`
-(a dependency of `openhexa.sdk`).
+Mounted into the pipeline container and run directly (`python /hexa/runtime/runtime.py`),
+so it only uses stdlib and `graphql-core` (bundled with `openhexa.sdk`).
 
-How a local run works:
-  1. `hexa local run` mounts the pipeline code at `/home/jovyan/pipeline`, local
-     workspace files at `/home/jovyan/workspace`, and optional local dataset/connection
-     copies under `/hexa/workspace/`. It starts `python /hexa/runtime/runtime.py` and
-     passes run settings (real OpenHEXA URL, real token, workspace slug, parameters,
-     `allow_remote_writes`) as one JSON line on stdin.
-  2. `main()` starts `LocalServer` on `127.0.0.1:<port>` with a throwaway `HEXA_TOKEN`
-     (so the real workspace token never enters the pipeline's environment), then runs
-     the image's normal `entrypoint.sh pipeline run` with `HEXA_SERVER_URL` pointed at
-     that loopback server. To `openhexa.sdk`, the loopback server looks like OpenHEXA.
-  3. Every GraphQL call from `openhexa.sdk` goes to `POST /graphql/`:
-     - Run lifecycle (`logPipelineMessage`, `addPipelineOutput`, `updatePipelineHeartbeat`,
-       `getFileByPath`) is always answered locally and recorded in `server.summary`.
-     - Local copies (`connectionBySlug`, `datasetLinkBySlug`, and `workspace.datasets`)
-       are served from `/hexa/workspace/` when present. Local datasets receive synthetic
-       IDs (`local:dataset:<slug>`, `local:version:<slug>/<ver>`,
-       `local:file:<slug>/<ver>/<path>`) so follow-up SDK queries, downloads, and
-       `create_version()` uploads stay local via `GET`/`PUT /local/datasets/...`.
-     - Everything else is forwarded to the real OpenHEXA GraphQL API using the real
-       token — except write mutations (anything other than queries and
-       `prepareVersionFileDownload`), which are refused unless `allow_remote_writes`
-       is true.
-  4. When the pipeline exits, `main()` writes `/hexa/run/summary.json` for `hexa local
-     run` to display and exits with the pipeline's exit code.
+Starts a local HTTP server pretending to be OpenHEXA, then runs the pipeline
+with `HEXA_SERVER_URL` pointed at that server:
+
+  pipeline (openhexa.sdk)
+      │
+      │  GraphQL requests
+      ▼
+  LocalServer (127.0.0.1)
+      ├── run logs, outputs, heartbeat ──▶ answered locally, saved to summary.json
+      ├── datasets & connections in    ──▶ read/written on local disk
+      │   /hexa/workspace/
+      └── all other requests           ──▶ forwarded to OpenHEXA
+                                           (writes blocked unless --allow-remote-writes)
 """
 
 # ruff: noqa: T201 (in-container entrypoint prints pipeline logs and refusal notices)
@@ -150,7 +138,7 @@ class LocalServer(ThreadingHTTPServer):
     def __init__(self, settings: dict[str, Any], workspace_dir: Path, files_dir: Path) -> None:
         super().__init__(("127.0.0.1", 0), _HTTPHandler)
         self.url = f"http://127.0.0.1:{self.server_port}"
-        # Throwaway token given to the pipeline so the real workspace token never enters its env.
+        # Random per-run token for the pipeline so the real workspace token stays hidden from it.
         self.run_token = secrets.token_urlsafe(32)
         self.settings = settings
         self.datasets_dir = workspace_dir / "datasets"
