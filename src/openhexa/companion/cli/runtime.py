@@ -1,13 +1,33 @@
 """Standalone in-container runtime and local OpenHEXA API for `hexa local run`.
 
-Copied directly into the pipeline container image (Python 3.13+), so it uses only the
-standard library and `graphql-core` (a dependency of `openhexa.sdk`).
+This single file is copied into the pipeline container image (which does not have
+`openhexa-companion` installed), so it uses only the standard library and `graphql-core`
+(a dependency of `openhexa.sdk`).
 
-`hexa local run` executes `python /hexa/runtime/runtime.py` and writes run settings as
-one JSON line on stdin. This script starts a loopback HTTP server acting as OpenHEXA,
-runs the container's `entrypoint.sh pipeline run` pointing at that loopback server with
-a throwaway token, records a run summary in `/hexa/run/summary.json`, and exits with
-the pipeline's exit code.
+How a local run works:
+  1. `hexa local run` mounts the pipeline code at `/home/jovyan/pipeline`, local
+     workspace files at `/home/jovyan/workspace`, and optional local dataset/connection
+     copies under `/hexa/workspace/`. It starts `python /hexa/runtime/runtime.py` and
+     passes run settings (real OpenHEXA URL, real token, workspace slug, parameters,
+     `allow_remote_writes`) as one JSON line on stdin.
+  2. `main()` starts `LocalServer` on `127.0.0.1:<port>` with a throwaway `HEXA_TOKEN`
+     (so the real workspace token never enters the pipeline's environment), then runs
+     the image's normal `entrypoint.sh pipeline run` with `HEXA_SERVER_URL` pointed at
+     that loopback server. To `openhexa.sdk`, the loopback server looks like OpenHEXA.
+  3. Every GraphQL call from `openhexa.sdk` goes to `POST /graphql/`:
+     - Run lifecycle (`logPipelineMessage`, `addPipelineOutput`, `updatePipelineHeartbeat`,
+       `getFileByPath`) is always answered locally and recorded in `server.summary`.
+     - Local copies (`connectionBySlug`, `datasetLinkBySlug`, and `workspace.datasets`)
+       are served from `/hexa/workspace/` when present. Local datasets receive synthetic
+       IDs (`local:dataset:<slug>`, `local:version:<slug>/<ver>`,
+       `local:file:<slug>/<ver>/<path>`) so follow-up SDK queries, downloads, and
+       `create_version()` uploads stay local via `GET`/`PUT /local/datasets/...`.
+     - Everything else is forwarded to the real OpenHEXA GraphQL API using the real
+       token — except write mutations (anything other than queries and
+       `prepareVersionFileDownload`), which are refused unless `allow_remote_writes`
+       is true.
+  4. When the pipeline exits, `main()` writes `/hexa/run/summary.json` for `hexa local
+     run` to display and exits with the pipeline's exit code.
 """
 
 # ruff: noqa: T201 (in-container entrypoint prints pipeline logs and refusal notices)
@@ -123,15 +143,7 @@ class _RootField(NamedTuple):
 
 
 class LocalServer(ThreadingHTTPServer):
-    """Loopback HTTP server standing in for OpenHEXA during a local pipeline run.
-
-    Serves `/graphql/` and `/local/datasets/<slug>/<version>/<file>`.
-
-    Local dataset copies are given synthetic IDs (`local:dataset:<slug>`,
-    `local:version:<slug>/<version>`, `local:file:<slug>/<version>/<path>`). Follow-up
-    SDK queries and mutations inspect that prefix to decide whether to read/write local
-    disk or forward the request to the real OpenHEXA instance.
-    """
+    """Loopback HTTP server serving `/graphql/` and `/local/datasets/` during a local run."""
 
     daemon_threads = True
 
