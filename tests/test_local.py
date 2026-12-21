@@ -350,7 +350,7 @@ def test_runtime_reads_and_writes_local_datasets(
     assert _http(url, method="PUT", data=b"new")[0] == 200
     assert (workspace / "datasets/population/v11/a/b.csv").read_bytes() == b"new"
     assert _http(url, method="PUT", data=b"again")[0] == 409
-    assert server.router.summary["new_versions"] == [{"dataset": "population", "version": "v11"}]
+    assert server.summary["new_versions"] == [{"dataset": "population", "version": "v11"}]
 
 
 def test_runtime_forwarding_write_blocking_and_security(
@@ -376,7 +376,7 @@ def test_runtime_forwarding_write_blocking_and_security(
         "mutation($input: LogPipelineMessageInput!) { logPipelineMessage(input: $input) { success } }",
         input={"priority": "WARNING", "message": "careful"},
     )
-    assert server.router.summary["messages"] == [{"priority": "WARNING", "message": "careful"}]
+    assert server.summary["messages"] == [{"priority": "WARNING", "message": "careful"}]
 
     refused = _gql(server, 'mutation { createDataset(input: {name: "x"}) { success } }')
     assert "--allow-remote-writes" in refused["errors"][0]["message"]
