@@ -974,7 +974,7 @@ async def test_search_finds_items_for_the_read_tools():
 
         assert not found.is_error, text(found)
         assert hits[0]["type"] == "dataset"
-        assert hits[0]["extract"] == "Monthly **malaria** cases by **district**."
+        assert hits[0]["extract"] == "Monthly malaria cases by district."
         assert found.structured_content["matches"] == {
             "dataset": 1,
             "pipeline": 1,

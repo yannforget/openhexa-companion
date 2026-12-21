@@ -1,12 +1,10 @@
-"""Catalog fetching and full-text search across a workspace."""
+"""Full-text search across an OpenHEXA workspace."""
 
 import re
-import sqlite3
 import unicodedata
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
 from datetime import datetime
 from enum import StrEnum
 from typing import Any
@@ -31,13 +29,11 @@ class ItemType(StrEnum):
     TABLE = "table"
 
 
-# Items requested per list: OpenHEXA's maximum page size, so one page holds everything.
+# OpenHEXA's maximum page size, so one page holds the whole workspace catalog.
 CATALOG_PAGE_SIZE = 10_000
-# Mark the matched words in extracts; control characters cannot clash with the text.
-MATCH_START, MATCH_END = "\x02", "\x03"
-# Words of an identifier, splitting camelCase: `malariaCases2024` gives `malaria Cases2024`.
+EXTRACT_LENGTH = 160
+# Splits camelCase identifiers so `malariaCases2024` also matches `cases`.
 CAMEL_CASE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
-# A word, as SQLite's `unicode61` tokenizer sees it: letters and digits.
 WORD = re.compile(r"[^\W_]+")
 
 CATALOG_QUERY = """
@@ -73,23 +69,9 @@ query CatalogTables($workspace: String!, $perPage: Int!) {
 }
 """
 
-# Indexes the searchable text of each item, the row ID being its position in the list.
-CREATE_INDEX = """
-create virtual table items using fts5(
-  name, slug, tags, description, tokenize = 'unicode61 remove_diacritics 2'
-)
-"""
 
-# Ranks the matching items with BM25, weighting name and slug 3, tags 2 and description 1,
-# and extracts 16 tokens of the description around the matched words.
-RANK = """
-select rowid, bm25(items, 3, 3, 2, 1), snippet(items, 3, ?, ?, '…', 16)
-from items where items match ?
-"""
-
-
-class CatalogItem(ApiModel):
-    """Something of the workspace that search can find.
+class SearchHit(ApiModel):
+    """An item found by workspace search.
 
     Attributes:
         type: `dataset`, `pipeline`, `webapp`, `query` or `table`.
@@ -103,6 +85,8 @@ class CatalogItem(ApiModel):
         updated_at: When the item last changed, if OpenHEXA records it.
         workspace: Slug of the workspace that owns the item.
         shared: Whether the item is a dataset shared from another workspace.
+        extract: Part of `description` around the first matched word, or `None` when
+            the description did not match.
     """
 
     type: ItemType
@@ -114,68 +98,53 @@ class CatalogItem(ApiModel):
     updated_at: datetime | None = None
     workspace: str = ""
     shared: bool = False
-
-
-class Catalog(ApiModel):
-    """The items of a workspace that search can find.
-
-    Attributes:
-        items: The items.
-        errors: Why some types could not be listed, by type. Items of other types are
-            complete.
-    """
-
-    items: list[CatalogItem]
-    errors: dict[ItemType, str] = Field(default_factory=dict)
-
-
-class SearchHit(ApiModel):
-    """An item matching a search.
-
-    Attributes:
-        item: The item.
-        extract: Part of the description around the matched words, which are between
-            `**`, or `None` when the description does not match.
-    """
-
-    item: CatalogItem
-    extract: str | None
+    extract: str | None = None
 
 
 class SearchResult(ApiModel):
-    """The result of a search.
+    """The result of a workspace search.
 
     Attributes:
         hits: Best matching items first, at most the requested number.
         matches: Number of matching items by type, including those not in `hits`.
         searched: Number of items searched, of the requested types.
+        errors: Why some types could not be listed, by type.
     """
 
     hits: list[SearchHit]
     matches: dict[ItemType, int]
     searched: int
+    errors: dict[ItemType, str] = Field(default_factory=dict)
 
 
-def fetch_catalog(
-    transport: Transport, workspace: str, types: Iterable[str] | None = None
-) -> Catalog:
-    """List the items of `workspace` of the given types, or of every type.
+def search_workspace(
+    transport: Transport,
+    workspace: str,
+    query: str = "",
+    types: Iterable[str] | None = None,
+    limit: int = 20,
+) -> SearchResult:
+    """Fetch and search the items of `workspace`.
 
-    Database tables are listed by a separate request, sent in parallel, so that a slow
+    Database tables are listed in a separate request, sent in parallel, so that a slow
     or failing workspace database only leaves tables out.
 
     Raises:
-        InvalidInputError: A type is unknown.
+        InvalidInputError: A type is unknown or `limit` is below 1.
         NotFoundError: The workspace does not exist or the token cannot access it.
     """
+    if limit < 1:
+        raise InvalidInputError(f"Invalid limit {limit}: expected at least 1")
     wanted = _check_types(types)
     variables: dict[str, Any] = {"workspace": workspace, "perPage": CATALOG_PAGE_SIZE}
     with ThreadPoolExecutor(max_workers=2) as executor:
         tables = (
-            executor.submit(transport.query, TABLES_QUERY, variables) if "table" in wanted else None
+            executor.submit(transport.query, TABLES_QUERY, variables)
+            if ItemType.TABLE in wanted
+            else None
         )
         flags = {f"{t}s": t in wanted for t in ("dataset", "pipeline", "webapp")}
-        flags["queries"] = "query" in wanted
+        flags["queries"] = ItemType.QUERY in wanted
         data = transport.query(CATALOG_QUERY, variables | flags)
         if data["workspace"] is None:
             raise workspace_not_found(transport, workspace)
@@ -187,12 +156,22 @@ def fetch_catalog(
             except APIError as err:
                 errors[ItemType.TABLE] = str(err)
             else:
-                items += _tables(table_data, workspace)
-    return Catalog(items=items, errors=errors)
+                if table_data is not None:
+                    items.extend(
+                        SearchHit(
+                            type=ItemType.TABLE,
+                            reference=t["name"],
+                            name=t["name"],
+                            slug=t["name"],
+                            workspace=workspace,
+                        )
+                        for t in table_data["database"]["tables"]["items"]
+                    )
+    return _search(items, query, wanted, limit, errors)
 
 
-def search(
-    items: Sequence[CatalogItem],
+def search_items(
+    items: Sequence[SearchHit],
     query: str,
     types: Iterable[str] | None = None,
     limit: int = 20,
@@ -202,110 +181,119 @@ def search(
     Words match the start of words in names, slugs, tags and descriptions, ignoring
     case and accents; `camelCase` identifiers count as separate words. Items matching
     the whole query in their name or slug come first, then those matching every word,
-    then the rest by relevance. Ties go to the workspace's own items, then to the most
-    recently updated. Search syntax in `query`, such as quotes or `OR`, has no special
-    meaning. An empty query returns the most recently updated items.
-
-    Args:
-        items: Items to search, such as those of `Client.catalog`.
-        query: Words to look for. Any word may match, so several alternatives, such as
-            synonyms or translations, can be given at once.
-        types: Only search items of these types.
-        limit: Maximum number of hits.
+    then the rest by weighted field score. Ties go to the workspace's own items, then
+    to the most recently updated. An empty query returns the most recently updated items.
 
     Raises:
         InvalidInputError: A type is unknown or `limit` is below 1.
     """
     if limit < 1:
         raise InvalidInputError(f"Invalid limit {limit}: expected at least 1")
-    wanted = _check_types(types)
+    return _search(items, query, _check_types(types), limit, {})
+
+
+def _search(
+    items: Sequence[SearchHit],
+    query: str,
+    wanted: tuple[ItemType, ...],
+    limit: int,
+    errors: dict[ItemType, str],
+) -> SearchResult:
     candidates = [item for item in items if item.type in wanted]
     words = _words(query)
-    if words:
-        ranked = _rank(candidates, words)
-    else:
-        ranked = [SearchHit(item=item, extract=None) for item in sorted(candidates, key=_recency)]
-    counts = Counter(hit.item.type for hit in ranked)
+    ranked = _rank(candidates, words) if words else sorted(candidates, key=_recency)
+    counts = Counter(hit.type for hit in ranked)
     return SearchResult(
         hits=ranked[:limit],
         matches={t: counts[t] for t in wanted},
         searched=len(candidates),
+        errors=errors,
     )
 
 
-def _rank(items: Sequence[CatalogItem], words: list[str]) -> list[SearchHit]:
-    """Find the items matching any of `words` with SQLite FTS5 and sort them."""
-    with closing(sqlite3.connect(":memory:")) as connection:
-        connection.execute(CREATE_INDEX)
-        connection.executemany(
-            "insert into items (rowid, name, slug, tags, description) values (?, ?, ?, ?, ?)",
-            [
-                (index, item.name, _identifier(item.slug), " ".join(item.tags), item.description)
-                for index, item in enumerate(items)
-            ],
-        )
-        # Quoted words are plain text to FTS5, whatever the user typed.
-        match = " OR ".join(f'"{word}"*' for word in dict.fromkeys(words))
-        rows = connection.execute(RANK, (MATCH_START, MATCH_END, match)).fetchall()
-    scored = []
-    for index, bm25, snippet in rows:
-        item = items[index]
-        # Lower BM25 is better; tiers come first, so a full match beats a stronger partial one.
-        key = (
-            not _has_phrase(item, words),
-            not _has_all_words(item, words),
-            bm25,
-            item.shared,
-            *_recency(item),
-        )
-        extract = (
-            " ".join(snippet.split()).replace(MATCH_START, "**").replace(MATCH_END, "**")
-            if MATCH_START in snippet
-            else None
-        )
-        scored.append((key, SearchHit(item=item, extract=extract)))
+def _rank(items: Sequence[SearchHit], words: list[str]) -> list[SearchHit]:
+    unique = list(dict.fromkeys(words))
+    scored: list[tuple[tuple[bool, bool, int, bool, bool, float], SearchHit]] = []
+    for item in items:
+        name = _words(item.name)
+        split_slug = CAMEL_CASE.sub(" ", item.slug)
+        slug = _words(f"{item.slug} {split_slug}" if split_slug != item.slug else item.slug)
+        tags = _words(" ".join(item.tags))
+        description = _words(item.description)
+        fields = ((name, 3), (slug, 3), (tags, 2), (description, 1))
+        score = 0
+        matched = 0
+        for word in unique:
+            word_score = 0
+            for tokens, weight in fields:
+                if word in tokens:
+                    word_score += weight * 2
+                elif any(token.startswith(word) for token in tokens):
+                    word_score += weight
+            if word_score:
+                matched += 1
+                score += word_score
+        if not matched:
+            continue
+        has_phrase = _has_phrase(name, words) or _has_phrase(slug, words)
+        has_all = matched == len(unique)
+        extract = _extract(item.description, unique)
+        hit = item if extract is None else item.model_copy(update={"extract": extract})
+        key = (not has_phrase, not has_all, -score, item.shared, *_recency(item))
+        scored.append((key, hit))
     scored.sort(key=lambda pair: pair[0])
     return [hit for _, hit in scored]
 
 
-def _recency(item: CatalogItem) -> tuple[bool, float]:
+def _extract(description: str, words: list[str]) -> str | None:
+    text = " ".join(description.split())
+    if not text:
+        return None
+    first = next(
+        (m for m in WORD.finditer(text) if any(_fold(m.group(0)).startswith(w) for w in words)),
+        None,
+    )
+    if first is None:
+        return None
+    if len(text) <= EXTRACT_LENGTH:
+        return text
+    start = max(0, first.start() - EXTRACT_LENGTH // 3)
+    end = min(len(text), start + EXTRACT_LENGTH)
+    start = max(0, end - EXTRACT_LENGTH)
+    if start > 0:
+        space = text.find(" ", start, first.start())
+        if space != -1:
+            start = space + 1
+    if end < len(text):
+        space = text.rfind(" ", first.end(), end)
+        if space != -1:
+            end = space
+    prefix = "…" if start > 0 else ""
+    suffix = "…" if end < len(text) else ""
+    return f"{prefix}{text[start:end]}{suffix}"
+
+
+def _recency(item: SearchHit) -> tuple[bool, float]:
     """Sort key putting the most recently updated items first, and undated ones last."""
     if item.updated_at is None:
         return (True, 0.0)
     return (False, -item.updated_at.timestamp())
 
 
-def _identifier(slug: str) -> str:
-    """Index an identifier both whole and split at camelCase boundaries."""
-    split = CAMEL_CASE.sub(" ", slug)
-    return slug if split == slug else f"{slug} {split}"
+def _fold(text: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", text)
+    return "".join(char for char in decomposed if not unicodedata.combining(char)).casefold()
 
 
 def _words(text: str) -> list[str]:
-    """Split `text` into lowercase words without accents, as the FTS5 tokenizer does."""
-    decomposed = unicodedata.normalize("NFKD", text)
-    plain = "".join(char for char in decomposed if not unicodedata.combining(char))
-    return WORD.findall(plain.casefold())
+    return WORD.findall(_fold(text))
 
 
-def _has_all_words(item: CatalogItem, words: list[str]) -> bool:
-    text = " ".join([item.name, _identifier(item.slug), *item.tags, item.description])
-    tokens = set(_words(text))
-    return all(any(token.startswith(word) for token in tokens) for word in words)
-
-
-def _has_phrase(item: CatalogItem, words: list[str]) -> bool:
-    """Whether the name or slug contains `words` in order, as whole words."""
-    for text in (item.name, _identifier(item.slug)):
-        tokens = _words(text)
-        for start in range(len(tokens) - len(words) + 1):
-            if tokens[start : start + len(words)] == words:
-                return True
-    return False
+def _has_phrase(tokens: list[str], words: list[str]) -> bool:
+    return any(tokens[i : i + len(words)] == words for i in range(len(tokens) - len(words) + 1))
 
 
 def _check_types(types: Iterable[str] | None) -> tuple[ItemType, ...]:
-    """Return the requested types, or every type for `None`."""
     all_types = tuple(ItemType)
     if types is None:
         return all_types
@@ -318,7 +306,7 @@ def _check_types(types: Iterable[str] | None) -> tuple[ItemType, ...]:
     return tuple(t for t in all_types if t in requested)
 
 
-def _items(data: dict[str, Any], workspace: str) -> list[CatalogItem]:
+def _items(data: dict[str, Any], workspace: str) -> list[SearchHit]:
     items = []
     links = data["workspace"].get("datasets")
     for link in links["items"] if links else []:
@@ -326,13 +314,13 @@ def _items(data: dict[str, Any], workspace: str) -> list[CatalogItem]:
         owner = dataset["workspace"]["slug"]
         shared = owner != workspace
         items.append(
-            CatalogItem(
+            SearchHit(
                 type=ItemType.DATASET,
                 reference=f"{owner}/{dataset['slug']}" if shared else dataset["slug"],
                 name=dataset["name"],
                 slug=dataset["slug"],
                 description=dataset["description"] or "",
-                updated_at=_datetime(dataset["updatedAt"]),
+                updated_at=dataset["updatedAt"],
                 workspace=owner,
                 shared=shared,
             )
@@ -340,21 +328,21 @@ def _items(data: dict[str, Any], workspace: str) -> list[CatalogItem]:
     pipelines = data.get("pipelines")
     for pipeline in pipelines["items"] if pipelines else []:
         items.append(
-            CatalogItem(
+            SearchHit(
                 type=ItemType.PIPELINE,
                 reference=pipeline["code"],
                 name=pipeline["name"] or pipeline["code"],
                 slug=pipeline["code"],
                 description=pipeline["description"] or "",
                 tags=[tag["name"] for tag in pipeline["tags"]],
-                updated_at=_datetime(pipeline["updatedAt"]),
+                updated_at=pipeline["updatedAt"],
                 workspace=workspace,
             )
         )
     webapps = data.get("webapps")
     for webapp in webapps["items"] if webapps else []:
         items.append(
-            CatalogItem(
+            SearchHit(
                 type=ItemType.WEBAPP,
                 reference=webapp["slug"],
                 name=webapp["name"],
@@ -366,47 +354,14 @@ def _items(data: dict[str, Any], workspace: str) -> list[CatalogItem]:
     queries = data["workspace"].get("savedQueries")
     for query in queries["items"] if queries else []:
         items.append(
-            CatalogItem(
+            SearchHit(
                 type=ItemType.QUERY,
                 reference=query["slug"],
                 name=query["name"],
                 slug=query["slug"],
                 description=query["description"] or "",
-                updated_at=_datetime(query["updatedAt"]),
+                updated_at=query["updatedAt"],
                 workspace=workspace,
             )
         )
     return items
-
-
-def _tables(data: dict[str, Any] | None, workspace: str) -> list[CatalogItem]:
-    if data is None:
-        return []
-    return [
-        CatalogItem(
-            type=ItemType.TABLE,
-            reference=table["name"],
-            name=table["name"],
-            slug=table["name"],
-            workspace=workspace,
-        )
-        for table in data["database"]["tables"]["items"]
-    ]
-
-
-def _datetime(value: str | None) -> datetime | None:
-    return datetime.fromisoformat(value) if value else None
-
-
-def _check_fts5() -> None:
-    try:
-        with closing(sqlite3.connect(":memory:")) as connection:
-            connection.execute("create virtual table probe using fts5(text)")
-    except sqlite3.OperationalError as err:
-        raise ImportError(
-            f"Search needs SQLite with the FTS5 extension, which this Python's SQLite "
-            f"{sqlite3.sqlite_version} lacks: {err}"
-        ) from err
-
-
-_check_fts5()

@@ -8,13 +8,11 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, Field
 
 from openhexa.companion import (
-    Catalog,
     Client,
     ItemType,
     SearchResult,
     Workspace,
     WorkspaceFile,
-    search,
 )
 from openhexa.companion.server.tools import (
     READ_ONLY,
@@ -173,16 +171,13 @@ def register(server: MCPServer, access: Access) -> None:
         or table argument of openhexa_get_dataset, openhexa_get_pipeline,
         openhexa_get_webapp, openhexa_get_saved_query or openhexa_get_database_table,
         depending on its type. owner_workspace is set for datasets shared from another
-        workspace. extract is the part of the description around the matched words,
-        which are between **. matches counts matching items by type, including those
-        not returned.
+        workspace. extract is the part of the description around the first matched word,
+        or null when the description did not match. matches counts matching items by
+        type, including those not returned.
         """
-
-        def run(client: Client) -> tuple[Catalog, SearchResult]:
-            catalog = client.get_catalog(types)
-            return catalog, search(catalog.items, query, types, limit)
-
-        catalog, result = await access.run(workspace, run)
+        result: SearchResult = await access.run(
+            workspace, lambda client: client.search(query, types, limit)
+        )
         total = sum(result.matches.values())
         cut_note = None
         if total > len(result.hits):
@@ -197,19 +192,19 @@ def register(server: MCPServer, access: Access) -> None:
             workspace=workspace,
             hits=[
                 Hit(
-                    type=hit.item.type,
-                    reference=hit.item.reference,
-                    name=hit.item.name,
-                    owner_workspace=hit.item.workspace if hit.item.shared else None,
+                    type=hit.type,
+                    reference=hit.reference,
+                    name=hit.name,
+                    owner_workspace=hit.workspace if hit.shared else None,
                     extract=hit.extract,
-                    updated_at=hit.item.updated_at,
+                    updated_at=hit.updated_at,
                 )
                 for hit in result.hits
             ],
             matches=result.matches,
             searched=result.searched,
             note=join_notes(
-                *(f"Could not search {kind}s: {error}." for kind, error in catalog.errors.items()),
+                *(f"Could not search {kind}s: {error}." for kind, error in result.errors.items()),
                 cut_note,
             ),
         )

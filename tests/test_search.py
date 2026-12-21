@@ -5,19 +5,20 @@ from typing import Any
 import httpx2
 import pytest
 
-from openhexa.companion import CatalogItem, Client, InvalidInputError, ItemType, search
+from openhexa.companion import Client, InvalidInputError, ItemType, SearchHit
+from openhexa.companion.search import search_items
 
 
 def _item(
     reference: str, name: str = "", kind: ItemType = ItemType.DATASET, **fields: Any
-) -> CatalogItem:
-    return CatalogItem(
+) -> SearchHit:
+    return SearchHit(
         type=kind, reference=reference, name=name or reference, slug=reference, **fields
     )
 
 
-def _found(items: list[CatalogItem], query: str) -> list[str]:
-    return [hit.item.reference for hit in search(items, query).hits]
+def _found(items: list[SearchHit], query: str) -> list[str]:
+    return [hit.reference for hit in search_items(items, query).hits]
 
 
 def test_words_match_prefixes_without_case_or_accents():
@@ -58,20 +59,11 @@ def test_ties_go_to_own_then_recent_items():
     assert _found(items, "") == ["other/shared", "new", "old"]
 
 
-@pytest.mark.parametrize("query", ['"', "malaria AND", "-malaria", "*", "NEAR(a b)", "a:b ^c"])
-def test_query_syntax_has_no_meaning(query: str):
-    items = [_item("cases", "Malaria cases")]
-
-    # FTS5 operators/punctuation must not raise sqlite3.OperationalError.
-    result = search(items, query)
-    assert result.searched == 1
-
-
 def test_types_filter_and_counts():
     items = [_item(f"cases-{i}") for i in range(3)] + [_item("cases", kind=ItemType.TABLE)]
 
-    result = search(items, "cases", types=["dataset"], limit=2)
-    everything = search(items, "cases", limit=2)
+    result = search_items(items, "cases", types=["dataset"], limit=2)
+    everything = search_items(items, "cases", limit=2)
 
     assert len(result.hits) == 2
     assert result.matches == {"dataset": 3}
@@ -84,20 +76,27 @@ def test_types_filter_and_counts():
         "table": 1,
     }
     with pytest.raises(InvalidInputError, match="'file'"):
-        search(items, "cases", types=["file"])
+        search_items(items, "cases", types=["file"])
 
 
-def test_extract_marks_words_of_matching_descriptions():
-    items = [_item("a", "Cases", description="Weekly malaria cases reported by districts.")]
+def test_extract_windows_matching_descriptions():
+    short = [_item("a", "Cases", description="Weekly malaria cases reported by districts.")]
+    long_desc = " ".join(["context"] * 25 + ["malaria incidence"] + ["details"] * 25)
+    long_item = [_item("b", "Exports", description=long_desc)]
 
-    hit = search(items, "district")
+    assert search_items(short, "district").hits[0].extract == (
+        "Weekly malaria cases reported by districts."
+    )
+    assert search_items([_item("c", "Cases")], "cases").hits[0].extract is None
 
-    assert hit.hits[0].extract == "Weekly malaria cases reported by **districts**."
-    assert search(items, "cases").hits[0].extract is not None
-    assert search([_item("b", "Cases")], "cases").hits[0].extract is None
+    extract = search_items(long_item, "malaria").hits[0].extract
+    assert extract is not None
+    assert "malaria incidence" in extract
+    assert extract.startswith("…")
+    assert extract.endswith("…")
 
 
-def test_catalog_reads_shared_datasets_and_survives_a_failing_database():
+def test_client_search_reads_shared_datasets_and_survives_a_failing_database():
     requests: list[dict[str, Any]] = []
 
     def handle(request: httpx2.Request) -> httpx2.Response:
@@ -146,23 +145,23 @@ def test_catalog_reads_shared_datasets_and_survives_a_failing_database():
     with Client(
         "https://openhexa.test", "ws", "t", http_transport=httpx2.MockTransport(handle)
     ) as client:
-        catalog = client.get_catalog()
-        only_datasets = client.get_catalog(["dataset"])
+        result = client.search()
+        only_datasets = client.search(types=["dataset"])
 
-    assert [(i.type, i.reference, i.shared) for i in catalog.items] == [
+    assert [(h.type, h.reference, h.shared) for h in result.hits] == [
         ("dataset", "pop", False),
         ("dataset", "other/pop", True),
         ("query", "pop-by-region", False),
     ]
-    assert "database unavailable" in catalog.errors[ItemType.TABLE]
+    assert "database unavailable" in result.errors[ItemType.TABLE]
     assert only_datasets.errors == {}
-    assert [i.type for i in only_datasets.items] == ["dataset", "dataset"]
+    assert [h.type for h in only_datasets.hits] == ["dataset", "dataset"]
     assert not any("database" in req["query"] for req in requests[2:])
 
 
 @pytest.mark.workspace
-def test_catalog_of_demo_workspace(client: Client):
-    catalog = client.get_catalog()
+def test_search_of_demo_workspace(client: Client):
+    result = client.search(limit=200)
 
-    assert catalog.errors == {}
-    assert {item.type for item in catalog.items} >= {"dataset", "pipeline"}
+    assert result.errors == {}
+    assert {hit.type for hit in result.hits} >= {"dataset", "pipeline"}

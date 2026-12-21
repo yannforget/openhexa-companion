@@ -48,9 +48,9 @@ Hits are best first. A hit's reference is the dataset, pipeline, webapp, query
 or table argument of openhexa_get_dataset, openhexa_get_pipeline,
 openhexa_get_webapp, openhexa_get_saved_query or openhexa_get_database_table,
 depending on its type. owner_workspace is set for datasets shared from another
-workspace. extract is the part of the description around the matched words,
-which are between \*\*. matches counts matching items by type, including those
-not returned.
+workspace. extract is the part of the description around the first matched word,
+or null when the description did not match. matches counts matching items by
+type, including those not returned.
 
 - `workspace` (string, required): Slug of the OpenHEXA workspace, as listed by openhexa_list_workspaces.
 - `query` (string, default `""`): Words to look for. An item matches if any word does, so one query can hold alternatives such as synonyms, abbreviations and translations: 'malaria paludisme palu'. Empty lists the most recently updated items.

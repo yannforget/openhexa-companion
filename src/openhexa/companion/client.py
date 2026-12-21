@@ -13,7 +13,7 @@ from openhexa.companion.datasets import Datasets
 from openhexa.companion.files import Files
 from openhexa.companion.pipelines import Pipelines
 from openhexa.companion.runs import Runs
-from openhexa.companion.search import Catalog, fetch_catalog
+from openhexa.companion.search import SearchResult, search_workspace
 from openhexa.companion.transport import (
     ApiModel,
     AuthenticationError,
@@ -229,9 +229,14 @@ class Client:
         )
         return Workspace.model_validate(result["workspace"])
 
-    def get_catalog(self, types: Iterable[str] | None = None) -> Catalog:
-        """List the datasets, pipelines, webapps, saved queries and tables of the workspace."""
-        return fetch_catalog(self._transport, self.workspace, types)
+    def search(
+        self,
+        query: str = "",
+        types: Iterable[str] | None = None,
+        limit: int = 20,
+    ) -> SearchResult:
+        """Search datasets, pipelines, webapps, saved queries and tables of the workspace."""
+        return search_workspace(self._transport, self.workspace, query, types, limit)
 
     def close(self) -> None:
         """Close the HTTP connections."""

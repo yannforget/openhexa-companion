@@ -4,8 +4,7 @@ from typing import Any, TextIO
 
 import click
 
-from openhexa.companion import Connection
-from openhexa.companion import search as search_items
+from openhexa.companion import Connection, ItemType
 from openhexa.companion.cli.common import (
     LazyClient,
     cut,
@@ -18,7 +17,6 @@ from openhexa.companion.cli.common import (
     print_json,
     print_table,
 )
-from openhexa.companion.search import ItemType
 
 HIDDEN = "********"
 
@@ -116,9 +114,8 @@ def search(
     Give alternatives at once, such as `malaria paludisme`. Without QUERY, lists the
     most recently updated items. With --json, prints matching items with `extract`.
     """
-    catalog = client.get().get_catalog(types or None)
-    result = search_items(catalog.items, " ".join(query), types or None, limit)
-    for kind, error in catalog.errors.items():
+    result = client.get().search(" ".join(query), types or None, limit)
+    for kind, error in result.errors.items():
         note(f"Could not search {kind}s: {error}")
     total = sum(result.matches.values())
     if total > len(result.hits):
@@ -127,15 +124,15 @@ def search(
     elif not total:
         note(f"No match among {result.searched} items")
     if as_json:
-        print_json([nest(hit.item, extract=hit.extract) for hit in result.hits])
+        print_json(result.hits)
         return
     print_table(
         [
             (
-                hit.item.type,
-                hit.item.reference,
-                format_time(hit.item.updated_at) if hit.item.updated_at else "",
-                hit.item.name,
+                hit.type,
+                hit.reference,
+                format_time(hit.updated_at) if hit.updated_at else "",
+                hit.name,
             )
             for hit in result.hits
         ],

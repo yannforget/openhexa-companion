@@ -13,14 +13,7 @@ from openhexa.companion.datasets import Dataset, DatasetFile, DatasetVersion
 from openhexa.companion.files import WorkspaceFile
 from openhexa.companion.pipelines import Pipeline, PipelineParameter, PipelineVersion, SourceFile
 from openhexa.companion.runs import Run, RunDatasetVersion, RunMessage, RunOutput
-from openhexa.companion.search import (
-    Catalog,
-    CatalogItem,
-    ItemType,
-    SearchHit,
-    SearchResult,
-    search,
-)
+from openhexa.companion.search import ItemType, SearchHit, SearchResult
 from openhexa.companion.transport import (
     APIError,
     AuthenticationError,
@@ -36,8 +29,6 @@ __all__ = [
     "APIError",
     "AuthenticationError",
     "ByteStream",
-    "Catalog",
-    "CatalogItem",
     "Client",
     "Connection",
     "ConnectionField",
@@ -72,5 +63,4 @@ __all__ = [
     "WebappVersion",
     "Workspace",
     "WorkspaceFile",
-    "search",
 ]
