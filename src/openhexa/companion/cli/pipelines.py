@@ -5,7 +5,6 @@ import json
 import time
 import zipfile
 from pathlib import Path
-from typing import get_args
 
 import click
 
@@ -36,7 +35,6 @@ from openhexa.companion.cli.common import (
 )
 from openhexa.companion.runs import RunStatus
 
-# Seconds between two checks of a run that is followed.
 POLL_INTERVAL = 5
 
 version_option = click.option(
@@ -57,7 +55,7 @@ def pipelines() -> None:
 @pipelines.command("list")
 @click.option(
     "--last-run-status",
-    type=click.Choice(get_args(RunStatus)),
+    type=click.Choice([status.value for status in RunStatus]),
     help="Only list pipelines whose latest run has this status, such as failed.",
 )
 @limit_option("pipelines")

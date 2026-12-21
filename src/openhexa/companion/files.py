@@ -51,7 +51,6 @@ query WorkspaceFile($workspace: String!, $key: String!) {{
 }}
 """
 
-# Explanations of the error codes returned by bucket mutations.
 FILE_ERRORS = {
     "INVALID_PATH": "the path is not a valid workspace file path",
     "NOT_FOUND": "the file does not exist",

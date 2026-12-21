@@ -156,7 +156,6 @@ FILE_URLS_QUERY = _dataset_query(
     ", $version: ID!, $page: Int!, $perPage: Int!",
 )
 
-# Explanations of the error codes returned when adding a file to a version.
 FILE_ERRORS = {
     "ALREADY_EXISTS": "a file with this path already exists in the version",
     "INVALID_URI": "the path is not a valid file path",

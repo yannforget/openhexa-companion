@@ -2,7 +2,8 @@
 
 import builtins
 from datetime import datetime
-from typing import Any, Literal
+from enum import StrEnum
+from typing import Any
 
 from pydantic import AliasPath, Field, field_validator, model_validator
 
@@ -21,10 +22,25 @@ from openhexa.companion.transport import (
     format_options,
 )
 
-# Statuses of a run.
-RunStatus = Literal["queued", "running", "terminating", "success", "failed", "stopped", "skipped"]
-# Statuses after which a run no longer changes.
-FINISHED_STATUSES = frozenset({"success", "failed", "stopped", "skipped"})
+
+class RunStatus(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    TERMINATING = "terminating"
+    SUCCESS = "success"
+    FAILED = "failed"
+    STOPPED = "stopped"
+    SKIPPED = "skipped"
+
+    @property
+    def finished(self) -> bool:
+        return self in {
+            RunStatus.SUCCESS,
+            RunStatus.FAILED,
+            RunStatus.STOPPED,
+            RunStatus.SKIPPED,
+        }
+
 
 RUN_FIELDS = """
   id
@@ -69,7 +85,6 @@ query PipelineRun($id: UUID!) {{
 }}
 """
 
-# Explanations of the error codes returned when starting or stopping a run.
 RUN_ERRORS = {
     "INVALID_CONFIG": "a parameter value is missing or does not match its type",
     "INVALID_TIMEOUT_VALUE": "the pipeline's timeout is not valid",
@@ -136,7 +151,7 @@ class Run(ApiModel):
 
     id: str
     pipeline: str = Field(validation_alias=AliasPath("pipeline", "code"))
-    status: str
+    status: RunStatus | str
     started_at: datetime | None = Field(default=None, validation_alias="executionDate")
     duration: int = 0
     trigger: str | None = Field(default=None, validation_alias="triggerMode")
@@ -169,7 +184,7 @@ class Run(ApiModel):
     @property
     def finished(self) -> bool:
         """Whether the run has finished, so its status will no longer change."""
-        return self.status in FINISHED_STATUSES
+        return isinstance(self.status, RunStatus) and self.status.finished
 
 
 class Runs:

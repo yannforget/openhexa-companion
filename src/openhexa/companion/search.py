@@ -8,7 +8,8 @@ from collections.abc import Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime
-from typing import Any, Literal, get_args
+from enum import StrEnum
+from typing import Any
 
 from pydantic import Field
 
@@ -21,10 +22,15 @@ from openhexa.companion.transport import (
     workspace_not_found,
 )
 
-type ItemType = Literal["dataset", "pipeline", "webapp", "query", "table"]
 
-# Every type of item, in the order results count them.
-ITEM_TYPES: tuple[ItemType, ...] = get_args(ItemType.__value__)
+class ItemType(StrEnum):
+    DATASET = "dataset"
+    PIPELINE = "pipeline"
+    WEBAPP = "webapp"
+    QUERY = "query"
+    TABLE = "table"
+
+
 # Items requested per list: OpenHEXA's maximum page size, so one page holds everything.
 CATALOG_PAGE_SIZE = 10_000
 # Mark the matched words in extracts; control characters cannot clash with the text.
@@ -179,7 +185,7 @@ def fetch_catalog(
             try:
                 table_data = tables.result()["workspace"]
             except APIError as err:
-                errors["table"] = str(err)
+                errors[ItemType.TABLE] = str(err)
             else:
                 items += _tables(table_data, workspace)
     return Catalog(items=items, errors=errors)
@@ -300,15 +306,16 @@ def _has_phrase(item: CatalogItem, words: list[str]) -> bool:
 
 def _check_types(types: Iterable[str] | None) -> tuple[ItemType, ...]:
     """Return the requested types, or every type for `None`."""
+    all_types = tuple(ItemType)
     if types is None:
-        return ITEM_TYPES
+        return all_types
     requested = set(types)
-    unknown = sorted(requested.difference(ITEM_TYPES))
+    unknown = sorted(requested.difference(all_types))
     if unknown:
         raise InvalidInputError(
-            f"Unknown item types {format_options(unknown)}. Types: {format_options(ITEM_TYPES)}"
+            f"Unknown item types {format_options(unknown)}. Types: {format_options(all_types)}"
         )
-    return tuple(t for t in ITEM_TYPES if t in requested)
+    return tuple(t for t in all_types if t in requested)
 
 
 def _items(data: dict[str, Any], workspace: str) -> list[CatalogItem]:
@@ -320,7 +327,7 @@ def _items(data: dict[str, Any], workspace: str) -> list[CatalogItem]:
         shared = owner != workspace
         items.append(
             CatalogItem(
-                type="dataset",
+                type=ItemType.DATASET,
                 reference=f"{owner}/{dataset['slug']}" if shared else dataset["slug"],
                 name=dataset["name"],
                 slug=dataset["slug"],
@@ -334,7 +341,7 @@ def _items(data: dict[str, Any], workspace: str) -> list[CatalogItem]:
     for pipeline in pipelines["items"] if pipelines else []:
         items.append(
             CatalogItem(
-                type="pipeline",
+                type=ItemType.PIPELINE,
                 reference=pipeline["code"],
                 name=pipeline["name"] or pipeline["code"],
                 slug=pipeline["code"],
@@ -348,7 +355,7 @@ def _items(data: dict[str, Any], workspace: str) -> list[CatalogItem]:
     for webapp in webapps["items"] if webapps else []:
         items.append(
             CatalogItem(
-                type="webapp",
+                type=ItemType.WEBAPP,
                 reference=webapp["slug"],
                 name=webapp["name"],
                 slug=webapp["slug"],
@@ -360,7 +367,7 @@ def _items(data: dict[str, Any], workspace: str) -> list[CatalogItem]:
     for query in queries["items"] if queries else []:
         items.append(
             CatalogItem(
-                type="query",
+                type=ItemType.QUERY,
                 reference=query["slug"],
                 name=query["name"],
                 slug=query["slug"],
@@ -377,7 +384,7 @@ def _tables(data: dict[str, Any] | None, workspace: str) -> list[CatalogItem]:
         return []
     return [
         CatalogItem(
-            type="table",
+            type=ItemType.TABLE,
             reference=table["name"],
             name=table["name"],
             slug=table["name"],

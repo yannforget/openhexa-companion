@@ -39,21 +39,14 @@ from openhexa.companion.cli.common import (
 from openhexa.companion.cli.workspace import connection_json
 from openhexa.companion.pipelines import source_files
 
-# Local copy of parts of the workspace, used by `hexa local run`.
 LOCAL_WORKSPACE = Path(".hexa") / "workspace"
-# Kinds of items stored under `.hexa/workspace/`.
 KINDS = ("files", "datasets", "connections")
-# Default pipeline image when the workspace sets none.
 DEFAULT_IMAGE = "blsq/openhexa-blsq-environment:latest"
-# Standalone runtime script copied into pipeline containers.
 RUNTIME = Path(__file__).parent / "runtime.py"
-# Container engines tried in order when none is explicitly configured.
 ENGINES = ("docker", "podman")
 # Oldest Podman with `--userns=keep-id:uid=...,gid=...`.
 MIN_PODMAN = (4, 3)
-# Seconds to wait for an engine command that does not run a container.
 ENGINE_TIMEOUT = 60
-# Seconds a pipeline has to exit after Ctrl-C before its container is stopped.
 INTERRUPT_GRACE = 10
 INTERRUPTED_EXIT_CODE = 130
 

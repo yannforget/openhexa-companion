@@ -43,11 +43,8 @@ from openhexa.companion.server.store import CliSessionAuth, Store
 
 logger = logging.getLogger(__name__)
 
-# Maximum proxied GraphQL request body size (25 MB), protecting small server VMs.
 MAX_PROXY_BODY_BYTES = 25 * 1024 * 1024
-# Maximum concurrent large inline uploads (webapps / pipelines).
 MAX_LARGE_UPLOADS = 2
-# Seconds to wait for OpenHEXA to answer a proxied GraphQL request.
 UPSTREAM_TIMEOUT = 120.0
 
 # Fields never reachable through the proxy: graph-escape edges to other workspaces, and

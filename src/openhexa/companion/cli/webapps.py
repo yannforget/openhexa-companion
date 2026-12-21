@@ -27,7 +27,6 @@ from openhexa.companion.cli.common import (
 )
 from openhexa.companion.webapps import Publication
 
-# Operations a webapp may perform for the person viewing it.
 SCOPES = (
     "USER_READ",
     "DATASETS_READ",

@@ -22,11 +22,8 @@ from openhexa.companion import (
 )
 from openhexa.companion.transport import walk_files
 
-# Environment variables holding credentials, in the environment or a `.env` file.
 KEYS = ("OPENHEXA_URL", "OPENHEXA_WORKSPACE", "OPENHEXA_TOKEN")
-# Environment variable that turns on `--json` for every command.
 JSON_ENVVAR = "HEXA_JSON"
-# Keys in `click.Context.meta` tracking `--json` and raw CLI args for error formatting.
 JSON_META_KEY = "hexa.json"
 _ARGS_META_KEY = "hexa.args"
 
@@ -34,10 +31,8 @@ ERROR_EXIT_CODE = 1
 USAGE_EXIT_CODE = 2
 NOT_FOUND_EXIT_CODE = 3
 PERMISSION_DENIED_EXIT_CODE = 4
-# Exit code of commands that follow a remote run when it does not succeed.
 RUN_FAILED_EXIT_CODE = 5
 
-# Exit code of each library error, checked in order; other errors exit with 1.
 LIBRARY_EXIT_CODES: tuple[tuple[type[OpenHexaError], int], ...] = (
     (NotFoundError, NOT_FOUND_EXIT_CODE),
     (PermissionDeniedError, PERMISSION_DENIED_EXIT_CODE),

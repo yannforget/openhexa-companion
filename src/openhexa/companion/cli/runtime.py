@@ -34,16 +34,13 @@ from typing import Any
 from graphql import GraphQLError, OperationDefinitionNode, parse, value_from_ast_untyped
 from graphql.language import FieldNode
 
-# Paths inside the pipeline container.
 LOCAL_WORKSPACE = Path("/hexa/workspace")
 FILES = Path("/home/jovyan/workspace")
 SUMMARY = Path("/hexa/run/summary.json")
 ENTRYPOINT = "/usr/local/bin/entrypoint.sh"
-# URL path of the local dataset files, for downloads and uploads.
 LOCAL_FILES_PATH = "/local/datasets/"
 # Mutations that only read, forwarded like queries.
 READ_MUTATIONS = {"prepareVersionFileDownload"}
-# GraphQL type of a connection, by connection type.
 CONNECTION_TYPENAMES = {
     "CUSTOM": "CustomConnection",
     "DHIS2": "DHIS2Connection",
@@ -52,7 +49,6 @@ CONNECTION_TYPENAMES = {
     "POSTGRESQL": "PostgreSQLConnection",
     "S3": "S3Connection",
 }
-# Seconds to wait for OpenHEXA to answer a forwarded request.
 FORWARD_TIMEOUT = 120
 OK = {"success": True, "errors": []}
 # Sentinel returned by `on_*` handlers to forward a field to OpenHEXA instead of answering locally.

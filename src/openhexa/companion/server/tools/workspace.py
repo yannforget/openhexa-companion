@@ -24,12 +24,9 @@ from openhexa.companion.server.tools import (
     truncation_note,
 )
 
-# Search hits returned when no limit is given, and the hard upper bound.
 DEFAULT_SEARCH_LIMIT = 20
 MAX_SEARCH_LIMIT = 100
-# Workspace files returned when no limit is given.
 DEFAULT_FILE_LIMIT = 200
-# Maximum bytes read from a single workspace text file.
 MAX_FILE_BYTES = 50_000
 
 

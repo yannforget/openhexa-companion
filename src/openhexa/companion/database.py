@@ -110,7 +110,6 @@ query SavedQuery($slug: String!) {{
 
 # Seconds OpenHEXA lets a SQL query run before cancelling it.
 QUERY_TIMEOUT = 10
-# Explanations of the error codes of a failed SQL query.
 QUERY_ERRORS = {
     "QUERY_ERROR": "the query is invalid or not allowed",
     "QUERY_TIMEOUT": f"the query ran for more than {QUERY_TIMEOUT} seconds and was cancelled; "

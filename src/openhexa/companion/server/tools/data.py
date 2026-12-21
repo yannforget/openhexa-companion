@@ -28,14 +28,12 @@ from openhexa.companion.server.tools import (
     truncation_note,
 )
 
-# Dataset limits.
 DEFAULT_VERSION_LIMIT = 10
 DEFAULT_FILE_LIMIT = 200
 DEFAULT_URL_LIMIT = 50
 README_PATH = "README.md"
 README_MAX_BYTES = 20_000
 
-# SQL query result limits.
 DEFAULT_MAX_ROWS = 100
 MAX_ROWS_LIMIT = 1_000
 MAX_CELL_LENGTH = 500

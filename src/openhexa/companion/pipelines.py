@@ -97,7 +97,6 @@ query PipelineVersionSource($id: UUID!) {
 }
 """
 
-# Explanations of the error codes returned when creating or deploying a pipeline.
 DEPLOY_ERRORS = {
     "CANNOT_UPDATE_NOTEBOOK_PIPELINE": "notebook pipelines cannot receive new versions",
     "DUPLICATE_PIPELINE_VERSION_NAME": "the pipeline already has a version with this name",
@@ -628,7 +627,12 @@ def version_label(name: str | None, number: int) -> str:
 
 
 def _declared_timeout(tree: ast.Module) -> int | None:
-    """Read the `timeout` argument of the `@pipeline` decorator, if given as a literal."""
+    """Read the `timeout` argument of the `@pipeline` decorator, if given as a literal.
+
+    OpenHEXA parses `@parameter` declarations from the uploaded ZIP on the server,
+    but ignores `@pipeline(timeout=...)` unless the client passes `timeout` in the
+    mutation input.
+    """
     for node in ast.walk(tree):
         if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
             continue

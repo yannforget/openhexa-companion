@@ -24,14 +24,12 @@ from openhexa.companion.server.store import (
 )
 from openhexa.companion.transport import format_options
 
-# Annotations of tools that only read from OpenHEXA.
 READ_ONLY = ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False)
-# Annotations of tools that grant write access (triggers client approval prompt).
+# Marks tools that grant write access so MCP clients prompt the user for approval.
 DESTRUCTIVE = ToolAnnotations(
     read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=False
 )
 
-# Items a list tool returns when no limit is given.
 DEFAULT_LIST_LIMIT = 100
 
 ListLimitArg = Annotated[int, Field(ge=1, description="Maximum number of items to return.")]

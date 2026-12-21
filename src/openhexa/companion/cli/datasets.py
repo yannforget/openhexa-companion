@@ -31,7 +31,6 @@ from openhexa.companion.cli.common import (
 )
 
 dataset_argument = click.argument("dataset")
-# Versions that `hexa datasets show` lists.
 SHOWN_VERSIONS = 5
 version_option = click.option(
     "--version", "version_name", help="Version name. Defaults to the latest version."

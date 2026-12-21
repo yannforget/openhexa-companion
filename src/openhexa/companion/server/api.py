@@ -36,9 +36,7 @@ from openhexa.companion.server.store import (
     UserGrant,
 )
 
-# Cookie holding the signed account session ID.
 SESSION_COOKIE = "companion_session"
-# Most workspaces `/api/connect` accepts in one authorization flow.
 MAX_WORKSPACES = 20
 # Headers on every JSON API response: never cache tokens or account state.
 API_HEADERS = {

@@ -20,19 +20,12 @@ from cryptography.fernet import Fernet
 
 from openhexa.companion.server.config import DEFAULT_LEVEL, Level
 
-# Current SQLite `PRAGMA user_version`.
 SCHEMA_VERSION = 2
-# Seconds a pending authorization waits for the connect page to be submitted.
 PENDING_AUTHORIZATION_LIFETIME = 10 * 60
-# Seconds an authorization code can be exchanged.
 AUTHORIZATION_CODE_LIFETIME = 5 * 60
-# Seconds an OAuth access token is valid.
 ACCESS_TOKEN_LIFETIME = 60 * 60
-# Seconds a grant, its refresh token and a registered client survive without use.
 IDLE_LIFETIME = 30 * 24 * 60 * 60
-# Seconds a browser session on the account page lasts.
 SESSION_LIFETIME = 30 * 24 * 60 * 60
-# Seconds a CLI session token lasts (read and write).
 CLI_SESSION_LIFETIME = 2 * 60 * 60
 # Seconds between updates of a "last used" time, to avoid a write on every request.
 LAST_USED_RESOLUTION = 60 * 60

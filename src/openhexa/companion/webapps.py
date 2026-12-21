@@ -68,7 +68,6 @@ query WebappVersions($workspace: String!, $slug: String!, $page: Int!, $perPage:
 }
 """
 
-# Explanations of the error codes returned by webapp mutations.
 WEBAPP_ERRORS = {
     "ALREADY_EXISTS": "a webapp with this name already exists in the workspace",
     "PERMISSION_DENIED": "the token may not manage webapps in this workspace; only "
@@ -84,7 +83,6 @@ WEBAPP_ERRORS = {
 # Versions requested per page: OpenHEXA reads them from Forgejo, which silently caps
 # larger pages (at 50 by default), so a short page reliably means the last one.
 VERSIONS_PAGE_SIZE = 20
-# Directories never part of a static site, even if not hidden.
 EXCLUDED_DIRECTORIES = frozenset({"node_modules", "__pycache__"})
 
 

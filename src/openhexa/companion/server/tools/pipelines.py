@@ -32,7 +32,6 @@ from openhexa.companion.server.tools import (
 )
 from openhexa.companion.transport import format_options
 
-# Pipeline & run limits.
 DEFAULT_VERSION_LIMIT = 10
 DEFAULT_RUN_LIMIT = 20
 DEFAULT_MESSAGE_LIMIT = 100
@@ -41,7 +40,6 @@ MAX_SOURCE_LENGTH = 50_000
 # Replaces values of secret parameters, which OpenHEXA returns in clear.
 SECRET_MASK = "<secret>"
 SECRET_TYPE = "secret"
-# Webapp limits.
 DEFAULT_WEBAPP_FILE_LIMIT = 200
 STATIC_TYPE = "STATIC"
 

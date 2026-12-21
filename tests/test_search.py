@@ -8,7 +8,9 @@ import pytest
 from openhexa.companion import CatalogItem, Client, InvalidInputError, ItemType, search
 
 
-def _item(reference: str, name: str = "", kind: ItemType = "dataset", **fields: Any) -> CatalogItem:
+def _item(
+    reference: str, name: str = "", kind: ItemType = ItemType.DATASET, **fields: Any
+) -> CatalogItem:
     return CatalogItem(
         type=kind, reference=reference, name=name or reference, slug=reference, **fields
     )
@@ -21,7 +23,7 @@ def _found(items: list[CatalogItem], query: str) -> list[str]:
 def test_words_match_prefixes_without_case_or_accents():
     items = [
         _item("donnees-palu", "Données paludisme"),
-        _item("malariaCases", kind="pipeline"),
+        _item("malariaCases", kind=ItemType.PIPELINE),
         _item("other", "Autre", description="Nothing relevant"),
     ]
 
@@ -37,7 +39,7 @@ def test_ranking_prefers_phrase_then_all_words_then_names():
         _item("some", "Malaria"),
         _item("both", "Cases of malaria"),
         _item("phrase", "Malaria cases"),
-        _item("tagged", "Inventory", kind="pipeline", tags=["malaria"]),
+        _item("tagged", "Inventory", kind=ItemType.PIPELINE, tags=["malaria"]),
     ]
 
     assert _found(items, "malaria cases")[:3] == ["phrase", "both", "described"]
@@ -66,7 +68,7 @@ def test_query_syntax_has_no_meaning(query: str):
 
 
 def test_types_filter_and_counts():
-    items = [_item(f"cases-{i}") for i in range(3)] + [_item("cases", kind="table")]
+    items = [_item(f"cases-{i}") for i in range(3)] + [_item("cases", kind=ItemType.TABLE)]
 
     result = search(items, "cases", types=["dataset"], limit=2)
     everything = search(items, "cases", limit=2)
@@ -152,7 +154,7 @@ def test_catalog_reads_shared_datasets_and_survives_a_failing_database():
         ("dataset", "other/pop", True),
         ("query", "pop-by-region", False),
     ]
-    assert "database unavailable" in catalog.errors["table"]
+    assert "database unavailable" in catalog.errors[ItemType.TABLE]
     assert only_datasets.errors == {}
     assert [i.type for i in only_datasets.items] == ["dataset", "dataset"]
     assert not any("database" in req["query"] for req in requests[2:])

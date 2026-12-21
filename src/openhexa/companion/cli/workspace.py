@@ -18,9 +18,8 @@ from openhexa.companion.cli.common import (
     print_json,
     print_table,
 )
-from openhexa.companion.search import ITEM_TYPES
+from openhexa.companion.search import ItemType
 
-# Shown instead of secret values that are not requested.
 HIDDEN = "********"
 
 
@@ -101,7 +100,7 @@ def update(client: LazyClient, source: TextIO, as_json: bool) -> None:
     "-t",
     "--type",
     "types",
-    type=click.Choice(ITEM_TYPES),
+    type=click.Choice([kind.value for kind in ItemType]),
     multiple=True,
     help="Only search this type. Repeat for several.",
 )

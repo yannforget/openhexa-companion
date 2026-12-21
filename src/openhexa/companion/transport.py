@@ -11,13 +11,10 @@ import httpx2
 from pydantic import AliasGenerator, BaseModel, ConfigDict, model_validator
 from pydantic.alias_generators import to_camel
 
-# Bytes per chunk when streaming downloads.
 CHUNK_SIZE = 1024 * 1024
-# Items requested per page when walking paginated lists.
 PAGE_SIZE = 100
 # Error code of a request larger than the OpenHEXA instance accepts (HTTP 413).
 REQUEST_TOO_LARGE = "REQUEST_TOO_LARGE"
-# Number of valid options listed in error messages.
 MAX_OPTIONS = 20
 # Content types missing from Python's built-in `mimetypes` table.
 EXTRA_CONTENT_TYPES = {
