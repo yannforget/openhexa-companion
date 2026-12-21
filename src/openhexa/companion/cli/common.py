@@ -11,6 +11,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, NoReturn
 
 import click
+from pydantic import BaseModel
 
 from openhexa.companion import (
     AuthenticationError,
@@ -376,6 +377,8 @@ def _json_requested(ctx: click.Context) -> bool:
 
 
 def _to_json(value: Any) -> Any:
+    if isinstance(value, BaseModel):
+        return value.model_dump()
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         return dataclasses.asdict(value)
     if isinstance(value, datetime):

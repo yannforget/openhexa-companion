@@ -2,12 +2,14 @@
 
 import builtins
 from collections import Counter
-from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from pydantic import AliasPath, Field, field_validator
+
 from openhexa.companion.transport import (
     APIError,
+    ApiModel,
     InvalidInputError,
     NotFoundError,
     PermissionDeniedError,
@@ -16,31 +18,11 @@ from openhexa.companion.transport import (
     workspace_not_found,
 )
 
-CREDENTIALS_FIELDS = """
-  host
-  port
-  dbName
-  username
-  password
-  url
-"""
-
-CREDENTIALS_QUERY = f"""
-query DatabaseCredentials($workspace: String!) {{
-  workspace(slug: $workspace) {{
-    database {{
-      credentials {{ {CREDENTIALS_FIELDS} }}
-      readOnlyCredentials {{ {CREDENTIALS_FIELDS} }}
-    }}
-  }}
-}}
-"""
-
 TABLES_QUERY = """
 query DatabaseTables($workspace: String!, $page: Int!, $perPage: Int!) {
   workspace(slug: $workspace) {
     database {
-      tables(page: $page, perPage: $perPage, withCounts: true) {
+      tables(page: $page, perPage: $perPage, withColumns: false, withCounts: true) {
         totalPages
         items { name count }
       }
@@ -53,7 +35,11 @@ TABLE_QUERY = """
 query DatabaseTable($workspace: String!, $name: String!) {
   workspace(slug: $workspace) {
     database {
-      table(name: $name) { name count columns { name type } }
+      table(name: $name) {
+        name
+        count
+        columns { name type }
+      }
     }
   }
 }
@@ -63,7 +49,7 @@ EXECUTE_QUERY = """
 query ExecuteSQL($workspace: String!, $sql: String!, $maxRows: Int!) {
   workspace(slug: $workspace) {
     database {
-      executeSQL(query: $sql, maxRows: $maxRows) {
+      executeSQL(sql: $sql, maxRows: $maxRows) {
         success
         errors
         errorMessage
@@ -77,13 +63,24 @@ query ExecuteSQL($workspace: String!, $sql: String!, $maxRows: Int!) {
 }
 """
 
+CREDENTIALS_QUERY = """
+query DatabaseCredentials($workspace: String!) {
+  workspace(slug: $workspace) {
+    database {
+      credentials { host port dbName username password url }
+      readOnlyCredentials { host port dbName username password url }
+    }
+  }
+}
+"""
+
 SAVED_QUERY_SUMMARY_FIELDS = """
   slug
   name
   description
   visibility
-  updatedAt
   createdBy { displayName }
+  updatedAt
 """
 
 SAVED_QUERY_FIELDS = f"""
@@ -122,37 +119,33 @@ QUERY_ERRORS = {
 }
 
 
-@dataclass(frozen=True)
-class DatabaseCredentials:
+class DatabaseCredentials(ApiModel):
     """Credentials to connect to the workspace database (all fields are secret)."""
 
     host: str
     port: int
-    database: str
+    database: str = Field(validation_alias="dbName")
     username: str
-    password: str = field(repr=False)
-    url: str = field(repr=False)
+    password: str = Field(repr=False)
+    url: str = Field(repr=False)
 
 
-@dataclass(frozen=True)
-class TableColumn:
+class TableColumn(ApiModel):
     """A column of a database table."""
 
     name: str
     type: str
 
 
-@dataclass(frozen=True)
-class DatabaseTable:
+class DatabaseTable(ApiModel):
     """A table of the workspace database."""
 
     name: str
-    rows: int | None
+    rows: int | None = Field(default=None, validation_alias="count")
     columns: list[TableColumn] | None = None
 
 
-@dataclass(frozen=True)
-class QueryResult:
+class QueryResult(ApiModel):
     """The result of a SQL query."""
 
     columns: list[str]
@@ -161,23 +154,26 @@ class QueryResult:
     duration_ms: int | None
 
 
-@dataclass(frozen=True)
-class SavedQuerySummary:
+class SavedQuerySummary(ApiModel):
     """A saved query in the workspace's Data Studio, without its SQL."""
 
     slug: str
     name: str
-    description: str
-    shared: bool
-    author: str | None
+    description: str = ""
+    shared: bool = Field(validation_alias="visibility")
+    author: str | None = Field(default=None, validation_alias=AliasPath("createdBy", "displayName"))
     updated_at: datetime
 
+    @field_validator("shared", mode="before")
+    @classmethod
+    def _parse_visibility(cls, value: Any) -> Any:
+        return value == "WORKSPACE" if isinstance(value, str) else value
 
-@dataclass(frozen=True)
+
 class SavedQuery(SavedQuerySummary):
     """A saved query in the workspace's Data Studio, with its SQL."""
 
-    sql: str
+    sql: str = Field(validation_alias="content")
 
 
 class Database:
@@ -187,7 +183,7 @@ class Database:
         self._transport = transport
         self._workspace = workspace
 
-    def tables(self, *, limit: int | None = None) -> list[DatabaseTable]:
+    def list_tables(self, *, limit: int | None = None) -> list[DatabaseTable]:
         """List the tables of the workspace database."""
 
         def fetch_page(page: int, per_page: int) -> dict[str, Any]:
@@ -195,11 +191,11 @@ class Database:
             return self._database(TABLES_QUERY, variables)["tables"]
 
         return [
-            DatabaseTable(name=item["name"], rows=item["count"])
+            DatabaseTable.model_validate(item)
             for item in self._transport.paginate(fetch_page, limit)
         ]
 
-    def table(self, name: str) -> DatabaseTable:
+    def get_table(self, name: str) -> DatabaseTable:
         """Get a table of the workspace database, with its columns.
 
         Raises:
@@ -207,16 +203,12 @@ class Database:
         """
         data = self._database(TABLE_QUERY, {"workspace": self._workspace, "name": name})["table"]
         if data is None:
-            names = (table.name for table in self.tables())
+            names = (table.name for table in self.list_tables())
             raise NotFoundError(
                 f"Table '{name}' not found in the database of workspace '{self._workspace}'. "
                 f"Tables: {format_options(names)}"
             )
-        return DatabaseTable(
-            name=data["name"],
-            rows=data["count"],
-            columns=[TableColumn(name=c["name"], type=c["type"]) for c in data["columns"]],
-        )
+        return DatabaseTable.model_validate(data)
 
     def query(self, sql: str, *, max_rows: int = 50) -> QueryResult:
         """Run a read-only SQL query on the workspace database through OpenHEXA.
@@ -258,7 +250,7 @@ class Database:
             duration_ms=result["durationMs"],
         )
 
-    def credentials(self, *, read_only: bool = False) -> DatabaseCredentials:
+    def get_credentials(self, *, read_only: bool = False) -> DatabaseCredentials:
         """Get credentials to connect to the workspace database.
 
         Raises:
@@ -272,14 +264,7 @@ class Database:
                 f"'{self._workspace}': only workspace editors and admins, and organization "
                 "admins and owners, can, even for the read-only user"
             )
-        return DatabaseCredentials(
-            host=credentials["host"],
-            port=credentials["port"],
-            database=credentials["dbName"],
-            username=credentials["username"],
-            password=credentials["password"],
-            url=credentials["url"],
-        )
+        return DatabaseCredentials.model_validate(credentials)
 
     def _database(self, query: str, variables: dict[str, Any]) -> dict[str, Any]:
         data = self._transport.query(query, variables)["workspace"]
@@ -313,7 +298,7 @@ class SavedQueries:
             return data["savedQueries"]
 
         return [
-            SavedQuerySummary(**_saved_query_fields(item))
+            SavedQuerySummary.model_validate(item)
             for item in self._transport.paginate(fetch_page, limit)
         ]
 
@@ -331,12 +316,14 @@ class SavedQueries:
                 f"Saved query '{slug}' not found in workspace '{self._workspace}'. "
                 f"Saved queries: {format_options(slugs)}"
             )
-        return _saved_query(data)
+        return SavedQuery.model_validate(data)
 
     def create(
         self, name: str, sql: str, *, description: str | None = None, shared: bool = False
     ) -> SavedQuery:
-        """Save a SQL query in the workspace. OpenHEXA does not validate the SQL.
+        """Save a SQL query in the workspace.
+
+        OpenHEXA does not validate the SQL.
 
         Raises:
             NotFoundError: The workspace does not exist or the token cannot access it.
@@ -361,19 +348,4 @@ class SavedQueries:
                 "retrying is safe",
             },
         )
-        return _saved_query(result["savedQuery"])
-
-
-def _saved_query(data: dict[str, Any]) -> SavedQuery:
-    return SavedQuery(**_saved_query_fields(data), sql=data["content"])
-
-
-def _saved_query_fields(data: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "slug": data["slug"],
-        "name": data["name"],
-        "description": data["description"] or "",
-        "shared": data["visibility"] == "WORKSPACE",
-        "author": data["createdBy"]["displayName"] if data["createdBy"] else None,
-        "updated_at": datetime.fromisoformat(data["updatedAt"]),
-    }
+        return SavedQuery.model_validate(result["savedQuery"])

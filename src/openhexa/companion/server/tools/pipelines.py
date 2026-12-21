@@ -1,6 +1,5 @@
 """Read-only MCP tools for pipelines, runs, run logs, source code and webapps."""
 
-from dataclasses import replace
 from datetime import datetime
 from typing import Annotated, Any
 
@@ -281,7 +280,7 @@ def register(server: MCPServer, access: Access) -> None:
             client: Client,
         ) -> tuple[Pipeline, list[PipelineVersion], PipelineVersion | None]:
             found = client.pipelines.get(pipeline)
-            versions = client.pipelines.versions(pipeline)
+            versions = client.pipelines.list_versions(pipeline)
             if version is None:
                 return found, versions, versions[0] if versions else None
             return found, versions, _find_version(client, pipeline, version, versions)
@@ -383,7 +382,7 @@ def register(server: MCPServer, access: Access) -> None:
             found = client.runs.get(run)
             if found.version_id is None:
                 return found, set()
-            run_version = client.pipelines.version(found.pipeline, version_id=found.version_id)
+            run_version = client.pipelines.get_version(found.pipeline, version_id=found.version_id)
             return found, _secret_codes(run_version)
 
         found, secrets = await access.run(workspace, read)
@@ -496,11 +495,13 @@ def register(server: MCPServer, access: Access) -> None:
 
         def read(client: Client) -> tuple[PipelineVersion, list[SourceFile]]:
             selected = (
-                client.pipelines.version(pipeline)
+                client.pipelines.get_version(pipeline)
                 if version is None
-                else _find_version(client, pipeline, version, client.pipelines.versions(pipeline))
+                else _find_version(
+                    client, pipeline, version, client.pipelines.list_versions(pipeline)
+                )
             )
-            return selected, client.pipelines.files(selected)
+            return selected, client.pipelines.list_files(selected)
 
         selected, files = await access.run(workspace, read)
         note = None
@@ -511,13 +512,15 @@ def register(server: MCPServer, access: Access) -> None:
                 raise ToolError(f"The source has no file '{path}'. Files: {format_options(paths)}")
         length = sum(len(f.text) for f in files if f.text is not None)
         if length > MAX_SOURCE_LENGTH and path is None:
-            files = [replace(f, text=None) for f in files]
+            files = [f.model_copy(update={"text": None}) for f in files]
             note = (
                 f"The source has {length} characters of text, too many to return at once. "
                 "Call again with path to read a file."
             )
         elif length > MAX_SOURCE_LENGTH:
-            files = [replace(f, text=(f.text or "")[:MAX_SOURCE_LENGTH]) for f in files]
+            files = [
+                f.model_copy(update={"text": (f.text or "")[:MAX_SOURCE_LENGTH]}) for f in files
+            ]
             note = f"The file is cut after {MAX_SOURCE_LENGTH} of its {length} characters."
         return PipelineSource(
             workspace=workspace,
@@ -586,9 +589,9 @@ def register(server: MCPServer, access: Access) -> None:
             found = client.webapps.get(webapp)
             if found.type != STATIC_TYPE:
                 return found, [], []
-            files = client.webapps.files(webapp)
+            files = client.webapps.list_files(webapp)
             # One more than needed, to tell whether there are older versions.
-            versions = client.webapps.versions(webapp, limit=version_limit + 1)
+            versions = client.webapps.list_versions(webapp, limit=version_limit + 1)
             return found, files, versions
 
         found, files, versions = await access.run(workspace, read)
@@ -626,8 +629,8 @@ def _find_version(
         if item.label == version:
             return item
     if is_uuid(version):
-        return client.pipelines.version(pipeline, version_id=version)
-    return client.pipelines.version(pipeline, version)
+        return client.pipelines.get_version(pipeline, version_id=version)
+    return client.pipelines.get_version(pipeline, version)
 
 
 def _pipeline_fields(pipeline: Pipeline) -> dict[str, Any]:

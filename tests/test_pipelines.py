@@ -84,12 +84,12 @@ def test_deploy_and_run(client: Client, tmp_path: Path):
     try:
         assert first.timeout == 600
         assert [parameter.code for parameter in first.parameters] == ["greeting"]
-        assert [file.path for file in client.pipelines.files(first)] == ["pipeline.py"]
+        assert [file.path for file in client.pipelines.list_files(first)] == ["pipeline.py"]
 
         (source / "pipeline.py").write_text(PIPELINE_CODE.replace("{version}", "second"))
-        second = client.pipelines.deploy(first.pipeline, source, version_name="second")
+        second = client.pipelines.publish(first.pipeline, source, version_name="second")
         assert second.label == "second [v2]"
-        assert client.pipelines.version(first.pipeline).id == second.id
+        assert client.pipelines.get_version(first.pipeline).id == second.id
 
         run = client.runs.start(second, {"greeting": "hi"})
         deadline = time.monotonic() + RUN_TIMEOUT
@@ -104,7 +104,7 @@ def test_deploy_and_run(client: Client, tmp_path: Path):
         assert first.pipeline in {pipeline.code for pipeline in succeeded}
 
         client.pipelines.delete_version(second)
-        assert client.pipelines.version(first.pipeline).id == first.id
+        assert client.pipelines.get_version(first.pipeline).id == first.id
     finally:
         client.pipelines.delete(first.pipeline)
 
@@ -114,7 +114,7 @@ def test_deploy_and_run(client: Client, tmp_path: Path):
 
 @pytest.mark.workspace
 def test_unknown_parameter_is_refused(client: Client):
-    version = client.pipelines.version(DEMO_PIPELINE)
+    version = client.pipelines.get_version(DEMO_PIPELINE)
 
     with pytest.raises(InvalidInputError, match="'mode'"):
         client.runs.start(version, {"no_such_parameter": 1})

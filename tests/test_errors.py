@@ -33,7 +33,7 @@ def test_request_too_large_is_explained(tmp_path):
     client = _client(httpx2.Response(413, json={"error": "REQUEST_TOO_LARGE"}))
 
     with pytest.raises(APIError, match="larger than this OpenHEXA instance accepts") as error:
-        client.pipelines.deploy("cases", tmp_path)
+        client.pipelines.publish("cases", tmp_path)
 
     assert error.value.codes == ("REQUEST_TOO_LARGE",)
 

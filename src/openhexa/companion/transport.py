@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Any
 
 import httpx2
+from pydantic import AliasGenerator, BaseModel, ConfigDict, model_validator
+from pydantic.alias_generators import to_camel
 
 # Bytes per chunk when streaming downloads.
 CHUNK_SIZE = 1024 * 1024
@@ -67,6 +69,35 @@ class PermissionDeniedError(OpenHexaError):
 
 class APIError(OpenHexaError):
     """OpenHEXA or its storage failed or answered unexpectedly."""
+
+
+class ApiModel(BaseModel):
+    """Frozen Pydantic model for OpenHEXA GraphQL responses.
+
+    Validates from camelCase GraphQL keys or Python snake_case names, serializes
+    with snake_case names, and maps GraphQL `null` to the field's default when
+    a field declares one.
+    """
+
+    model_config = ConfigDict(
+        frozen=True,
+        alias_generator=AliasGenerator(validation_alias=to_camel),
+        populate_by_name=True,
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _null_to_default(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        defaults = {
+            key
+            for name, info in cls.model_fields.items()
+            if not info.is_required()
+            for key in (name, to_camel(name), info.validation_alias)
+            if isinstance(key, str)
+        }
+        return {k: v for k, v in data.items() if v is not None or k not in defaults}
 
 
 class ByteStream:

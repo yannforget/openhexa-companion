@@ -1025,7 +1025,7 @@ async def test_end_to_end_with_demo_workspace(demo_env: dict[str, str]):
         whole = await anonymous.get(url)
         part = await anonymous.get(url, headers={"Range": "bytes=100-199"})
     with Client(env["OPENHEXA_URL"], env["OPENHEXA_WORKSPACE"], env["OPENHEXA_TOKEN"]) as library:
-        file = library.datasets.file(library.datasets.version(DEMO_DATASET), path)
+        file = library.datasets.get_file(library.datasets.get_version(DEMO_DATASET), path)
         with library.datasets.read(file) as stream:
             expected = stream.read()
     assert whole.content == expected

@@ -3,12 +3,14 @@
 import builtins
 from collections.abc import Generator, Iterable
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from pydantic import AliasPath, Field, field_validator, model_validator
+
 from openhexa.companion.transport import (
+    ApiModel,
     ByteStream,
     InvalidInputError,
     NotFoundError,
@@ -164,8 +166,7 @@ FILE_ERRORS = {
 }
 
 
-@dataclass(frozen=True)
-class Dataset:
+class Dataset(ApiModel):
     """A dataset available in the workspace.
 
     Attributes:
@@ -181,12 +182,22 @@ class Dataset:
     """
 
     slug: str
-    workspace: str
+    workspace: str = Field(validation_alias=AliasPath("workspace", "slug"))
     name: str
-    description: str
-    latest_version: str | None
-    attributes: dict[str, Any]
+    description: str = ""
+    latest_version: str | None = Field(
+        default=None, validation_alias=AliasPath("latestVersion", "name")
+    )
+    attributes: dict[str, Any] = Field(default_factory=dict)
     id: str
+
+    @field_validator("attributes", mode="before")
+    @classmethod
+    def _parse_attributes(cls, value: Any) -> Any:
+        # System attributes are written by OpenHEXA itself and are not editable.
+        if isinstance(value, list):
+            return {item["key"]: item["value"] for item in value if not item["system"]}
+        return value
 
     @property
     def reference(self) -> str:
@@ -194,8 +205,7 @@ class Dataset:
         return f"{self.workspace}/{self.slug}"
 
 
-@dataclass(frozen=True)
-class DatasetVersion:
+class DatasetVersion(ApiModel):
     """An immutable set of files published under a name.
 
     Attributes:
@@ -210,13 +220,17 @@ class DatasetVersion:
     dataset: str
     workspace: str
     name: str
-    changelog: str | None
+    changelog: str | None = None
     created_at: datetime
     id: str
 
+    @field_validator("changelog", mode="before")
+    @classmethod
+    def _empty_to_none(cls, value: Any) -> Any:
+        return value or None
 
-@dataclass(frozen=True)
-class DatasetFile:
+
+class DatasetFile(ApiModel):
     """A file in a dataset version.
 
     Attributes:
@@ -238,6 +252,13 @@ class DatasetFile:
     content_type: str
     id: str
     version_id: str
+
+    @model_validator(mode="before")
+    @classmethod
+    def _strip_uri_prefix(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "uri" in data and "path" not in data:
+            return {**data, "path": _path(data["uri"])}
+        return data
 
 
 class Datasets:
@@ -271,7 +292,7 @@ class Datasets:
             return data["datasets"]
 
         items = self._transport.paginate(fetch_page, limit)
-        return [_dataset(item["dataset"]) for item in items]
+        return [Dataset.model_validate(item["dataset"]) for item in items]
 
     def get(self, dataset: str) -> Dataset:
         """Get a dataset.
@@ -279,9 +300,11 @@ class Datasets:
         Raises:
             NotFoundError: The workspace has no such dataset.
         """
-        return _dataset(self._find(GET_QUERY, dataset))
+        return Dataset.model_validate(self._find(GET_QUERY, dataset))
 
-    def versions(self, dataset: str, *, limit: int | None = None) -> builtins.list[DatasetVersion]:
+    def list_versions(
+        self, dataset: str, *, limit: int | None = None
+    ) -> builtins.list[DatasetVersion]:
         """List the versions of a dataset, newest first.
 
         Args:
@@ -301,12 +324,14 @@ class Datasets:
             return data["versions"]
 
         return [
-            _version(item, found)
+            DatasetVersion.model_validate(
+                {**item, "dataset": found["slug"], "workspace": found["workspace"]["slug"]}
+            )
             for item in self._transport.paginate(fetch_page, limit)
             if found is not None
         ]
 
-    def version(
+    def get_version(
         self, dataset: str, name: str | None = None, *, version_id: str | None = None
     ) -> DatasetVersion:
         """Get a version of a dataset: by name, by ID, or the latest one by default.
@@ -322,7 +347,7 @@ class Datasets:
         if name is not None and version_id is not None:
             raise InvalidInputError("Give either a version name or a version ID, not both")
         if name is not None:
-            versions = self.versions(dataset)
+            versions = self.list_versions(dataset)
             for version in versions:
                 if version.name == name:
                     return version
@@ -338,15 +363,27 @@ class Datasets:
                     f"Dataset '{dataset}' in workspace '{self._workspace}' has no version "
                     f"with ID '{version_id}'"
                 )
-            return _version(data["version"], data)
+            return DatasetVersion.model_validate(
+                {
+                    **data["version"],
+                    "dataset": data["slug"],
+                    "workspace": data["workspace"]["slug"],
+                }
+            )
         data = self._find(LATEST_VERSION_QUERY, dataset)
         if data["latestVersion"] is None:
             raise NotFoundError(
                 f"Dataset '{dataset}' in workspace '{self._workspace}' has no version yet"
             )
-        return _version(data["latestVersion"], data)
+        return DatasetVersion.model_validate(
+            {
+                **data["latestVersion"],
+                "dataset": data["slug"],
+                "workspace": data["workspace"]["slug"],
+            }
+        )
 
-    def files(
+    def list_files(
         self, version: DatasetVersion, *, limit: int | None = None
     ) -> builtins.list[DatasetFile]:
         """List the files of a dataset version.
@@ -363,9 +400,18 @@ class Datasets:
             data = self._find_version(FILES_QUERY, version, page=page, perPage=per_page)
             return data["files"]
 
-        return [_file(item, version) for item in self._transport.paginate(fetch_page, limit)]
+        context = {
+            "dataset": version.dataset,
+            "workspace": version.workspace,
+            "version": version.name,
+            "version_id": version.id,
+        }
+        return [
+            DatasetFile.model_validate({**item, **context})
+            for item in self._transport.paginate(fetch_page, limit)
+        ]
 
-    def file_count(self, version: DatasetVersion) -> int:
+    def count_files(self, version: DatasetVersion) -> int:
         """Count the files of a dataset version, without listing them.
 
         Raises:
@@ -373,25 +419,24 @@ class Datasets:
         """
         return self._find_version(FILE_COUNT_QUERY, version)["files"]["totalItems"]
 
-    def file(self, version: DatasetVersion, path: str) -> DatasetFile:
+    def get_file(self, version: DatasetVersion, path: str) -> DatasetFile:
         """Get the file at `path` in a dataset version.
 
         Raises:
-            NotFoundError: The version has no file at `path`.
-        """
-        found = self.find_file(version, path)
-        if found is None:
-            raise self._file_not_found(version, path)
-        return found
-
-    def find_file(self, version: DatasetVersion, path: str) -> DatasetFile | None:
-        """Get the file at `path` in a dataset version, or `None` if it has none.
-
-        Raises:
-            NotFoundError: The dataset or version no longer exists.
+            NotFoundError: The dataset, version, or file at `path` does not exist.
         """
         data = self._find_version(FILE_QUERY, version, path=path)["fileByName"]
-        return None if data is None else _file(data, version)
+        if data is None:
+            raise self._file_not_found(version, path)
+        return DatasetFile.model_validate(
+            {
+                **data,
+                "dataset": version.dataset,
+                "workspace": version.workspace,
+                "version": version.name,
+                "version_id": version.id,
+            }
+        )
 
     @contextmanager
     def read(
@@ -424,11 +469,11 @@ class Datasets:
             raise InvalidInputError(
                 f"Offset {offset} is past the end of {file.size}-byte '{file.path}'"
             )
-        url = self.file_url(file)
+        url = self.get_file_url(file)
         with self._transport.download(url, what=what, offset=offset, length=length) as stream:
             yield stream
 
-    def file_url(self, file: DatasetFile) -> str:
+    def get_file_url(self, file: DatasetFile) -> str:
         """Get a signed storage URL that downloads a dataset file without authentication.
 
         The URL grants access to the file until it expires, after 10 minutes to 1 hour
@@ -447,7 +492,7 @@ class Datasets:
             )
         return self._signed_url(data["version"]["fileByName"], dataset)
 
-    def file_urls(
+    def get_file_urls(
         self,
         version: DatasetVersion,
         paths: Iterable[str] | None = None,
@@ -509,7 +554,7 @@ class Datasets:
                 "WORKSPACE_NOT_FOUND": "the workspace does not exist or the token cannot access it",
             },
         )
-        return _dataset(result["dataset"])
+        return Dataset.model_validate(result["dataset"])
 
     def create_version(
         self, dataset: str, name: str, changelog: str | None = None
@@ -536,7 +581,13 @@ class Datasets:
                 "PERMISSION_DENIED": "the token may not create versions of this dataset",
             },
         )
-        return _version(result["version"], found)
+        return DatasetVersion.model_validate(
+            {
+                **result["version"],
+                "dataset": found["slug"],
+                "workspace": found["workspace"]["slug"],
+            }
+        )
 
     def upload(
         self,
@@ -590,7 +641,15 @@ class Datasets:
             action=f"register {target} after uploading it",
             reasons=FILE_ERRORS,
         )
-        return _file(result["file"], version)
+        return DatasetFile.model_validate(
+            {
+                **result["file"],
+                "dataset": version.dataset,
+                "workspace": version.workspace,
+                "version": version.name,
+                "version_id": version.id,
+            }
+        )
 
     def update(
         self, dataset: str, *, name: str | None = None, description: str | None = None
@@ -614,7 +673,7 @@ class Datasets:
             action=f"update dataset '{dataset}' in workspace '{self._workspace}'",
             reasons={"PERMISSION_DENIED": "the token may not update this dataset"},
         )
-        return _dataset(result["dataset"])
+        return Dataset.model_validate(result["dataset"])
 
     def update_version(
         self,
@@ -642,10 +701,11 @@ class Datasets:
             f"'{self._workspace}'",
             reasons={"PERMISSION_DENIED": "the token may not update this dataset"},
         )
-        return replace(
-            version,
-            name=result["version"]["name"],
-            changelog=result["version"]["changelog"] or None,
+        return version.model_copy(
+            update={
+                "name": result["version"]["name"],
+                "changelog": result["version"]["changelog"] or None,
+            }
         )
 
     def delete_version(self, version: DatasetVersion) -> None:
@@ -689,7 +749,7 @@ class Datasets:
             PermissionDeniedError: The token may not update the dataset.
         """
         found = self._find(GET_QUERY, dataset)
-        current = _dataset(found)
+        current = Dataset.model_validate(found)
         if key not in current.attributes:
             raise NotFoundError(
                 f"Dataset '{dataset}' in workspace '{self._workspace}' has no attribute "
@@ -782,7 +842,7 @@ class Datasets:
         return url
 
     def _file_not_found(self, version: DatasetVersion, path: str) -> NotFoundError:
-        paths = (file.path for file in self.files(version))
+        paths = (file.path for file in self.list_files(version))
         return NotFoundError(
             f"Dataset '{self._reference(version.workspace, version.dataset)}' version "
             f"'{version.name}' in workspace '{self._workspace}' has no file '{path}'. "
@@ -800,47 +860,7 @@ def _parse_reference(dataset: str) -> tuple[str | None, str]:
     return owner, slug
 
 
-def _dataset(data: dict[str, Any]) -> Dataset:
-    return Dataset(
-        slug=data["slug"],
-        workspace=data["workspace"]["slug"],
-        name=data["name"],
-        description=data["description"] or "",
-        latest_version=data["latestVersion"]["name"] if data["latestVersion"] else None,
-        # System attributes are written by OpenHEXA itself and are not editable.
-        attributes={
-            item["key"]: item["value"] for item in data["attributes"] if not item["system"]
-        },
-        id=data["id"],
-    )
-
-
-def _version(data: dict[str, Any], dataset: dict[str, Any]) -> DatasetVersion:
-    """Build a version from its data and that of its dataset, from `_find`."""
-    return DatasetVersion(
-        dataset=dataset["slug"],
-        workspace=dataset["workspace"]["slug"],
-        name=data["name"],
-        changelog=data["changelog"] or None,
-        created_at=datetime.fromisoformat(data["createdAt"]),
-        id=data["id"],
-    )
-
-
 def _path(uri: str) -> str:
     """Path of a file within its version: its URI without the dataset and version IDs."""
     _, _, path = uri.split("/", 2)
     return path
-
-
-def _file(data: dict[str, Any], version: DatasetVersion) -> DatasetFile:
-    return DatasetFile(
-        dataset=version.dataset,
-        workspace=version.workspace,
-        version=version.name,
-        path=_path(data["uri"]),
-        size=int(data["size"]),
-        content_type=data["contentType"],
-        id=data["id"],
-        version_id=version.id,
-    )

@@ -144,8 +144,8 @@ def test_catalog_reads_shared_datasets_and_survives_a_failing_database():
     with Client(
         "https://openhexa.test", "ws", "t", http_transport=httpx2.MockTransport(handle)
     ) as client:
-        catalog = client.catalog()
-        only_datasets = client.catalog(["dataset"])
+        catalog = client.get_catalog()
+        only_datasets = client.get_catalog(["dataset"])
 
     assert [(i.type, i.reference, i.shared) for i in catalog.items] == [
         ("dataset", "pop", False),
@@ -160,7 +160,7 @@ def test_catalog_reads_shared_datasets_and_survives_a_failing_database():
 
 @pytest.mark.workspace
 def test_catalog_of_demo_workspace(client: Client):
-    catalog = client.catalog()
+    catalog = client.get_catalog()
 
     assert catalog.errors == {}
     assert {item.type for item in catalog.items} >= {"dataset", "pipeline"}

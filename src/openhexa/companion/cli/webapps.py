@@ -80,8 +80,8 @@ def show(client: LazyClient, webapp: str, as_json: bool) -> None:
     """
     library = client.get()
     item = library.webapps.get(webapp)
-    files = library.webapps.files(webapp) if item.type == "STATIC" else []
-    versions = library.webapps.versions(webapp, limit=5) if item.type == "STATIC" else []
+    files = library.webapps.list_files(webapp) if item.type == "STATIC" else []
+    versions = library.webapps.list_versions(webapp, limit=5) if item.type == "STATIC" else []
     if as_json:
         print_json(nest(item, files=files, versions=versions))
         return
@@ -137,7 +137,7 @@ def download(
     of 10 MB or more that the API cannot return.
     """
     target_dir = output or Path(webapp)
-    files = client.get().webapps.files(webapp, version=version, content=True)
+    files = client.get().webapps.list_files(webapp, version=version, content=True)
     downloaded = [
         (f, f.content, local_path(target_dir, f.path)) for f in files if f.content is not None
     ]
@@ -233,7 +233,10 @@ def publish(
 @json_option
 @pass_client
 def delete(client: LazyClient, webapp: str, yes: bool, as_json: bool) -> None:
-    """Delete a webapp. With --json, prints the webapp."""
+    """Delete a webapp.
+
+    With --json, prints the webapp.
+    """
     library = client.get()
     item = library.webapps.get(webapp)
     confirm(f"Delete webapp '{item.slug}' served at {item.url}", yes=yes)
@@ -256,7 +259,7 @@ def versions() -> None:
 def list_versions(client: LazyClient, webapp: str, limit: int, as_json: bool) -> None:
     """List the versions of a static webapp, newest first."""
     items = cut(
-        client.get().webapps.versions(webapp, limit=fetch_limit(limit)),
+        client.get().webapps.list_versions(webapp, limit=fetch_limit(limit)),
         limit,
         empty=f"Webapp {webapp} has no versions",
     )

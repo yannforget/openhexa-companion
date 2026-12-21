@@ -82,6 +82,6 @@ attached to each GitHub release.
 
 ## Stack
 
-Python 3.13+, uv, click, httpx2, the MCP Python SDK with Starlette and uvicorn,
+Python 3.13+, uv, click, httpx2, pydantic, the MCP Python SDK with Starlette and uvicorn,
 graphql-core, SQLite and cryptography; Vite, React, TypeScript, Tailwind CSS and
 shadcn/ui for `frontend/`. Tests use pytest; linting and type checks use ruff and pyrefly.

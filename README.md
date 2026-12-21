@@ -228,8 +228,8 @@ uv add git+https://github.com/yannforget/openhexa-companion
 from openhexa.companion import Client
 
 with Client("https://app.openhexa.org", "my-workspace", token) as client:
-    version = client.datasets.version("population", "v4")
-    file = client.datasets.file(version, "districts.csv")
+    version = client.datasets.get_version("population", "v4")
+    file = client.datasets.get_file(version, "districts.csv")
     with client.datasets.read(file) as stream:
         data = stream.read()
 ```

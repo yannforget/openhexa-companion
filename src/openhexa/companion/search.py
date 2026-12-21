@@ -1,4 +1,4 @@
-"""Finding datasets, pipelines, webapps, saved queries and database tables of a workspace."""
+"""Catalog fetching and full-text search across a workspace."""
 
 import re
 import sqlite3
@@ -7,12 +7,14 @@ from collections import Counter
 from collections.abc import Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal, get_args
 
+from pydantic import Field
+
 from openhexa.companion.transport import (
     APIError,
+    ApiModel,
     InvalidInputError,
     Transport,
     format_options,
@@ -80,8 +82,7 @@ from items where items match ?
 """
 
 
-@dataclass(frozen=True)
-class CatalogItem:
+class CatalogItem(ApiModel):
     """Something of the workspace that search can find.
 
     Attributes:
@@ -103,14 +104,13 @@ class CatalogItem:
     name: str
     slug: str
     description: str = ""
-    tags: list[str] = field(default_factory=list)
+    tags: list[str] = Field(default_factory=list)
     updated_at: datetime | None = None
     workspace: str = ""
     shared: bool = False
 
 
-@dataclass(frozen=True)
-class Catalog:
+class Catalog(ApiModel):
     """The items of a workspace that search can find.
 
     Attributes:
@@ -120,11 +120,10 @@ class Catalog:
     """
 
     items: list[CatalogItem]
-    errors: dict[ItemType, str] = field(default_factory=dict)
+    errors: dict[ItemType, str] = Field(default_factory=dict)
 
 
-@dataclass(frozen=True)
-class SearchHit:
+class SearchHit(ApiModel):
     """An item matching a search.
 
     Attributes:
@@ -137,8 +136,7 @@ class SearchHit:
     extract: str | None
 
 
-@dataclass(frozen=True)
-class SearchResult:
+class SearchResult(ApiModel):
     """The result of a search.
 
     Attributes:
@@ -220,7 +218,7 @@ def search(
     if words:
         ranked = _rank(candidates, words)
     else:
-        ranked = [SearchHit(item, None) for item in sorted(candidates, key=_recency)]
+        ranked = [SearchHit(item=item, extract=None) for item in sorted(candidates, key=_recency)]
     counts = Counter(hit.item.type for hit in ranked)
     return SearchResult(
         hits=ranked[:limit],
@@ -259,7 +257,7 @@ def _rank(items: Sequence[CatalogItem], words: list[str]) -> list[SearchHit]:
             if MATCH_START in snippet
             else None
         )
-        scored.append((key, SearchHit(item, extract)))
+        scored.append((key, SearchHit(item=item, extract=extract)))
     scored.sort(key=lambda pair: pair[0])
     return [hit for _, hit in scored]
 

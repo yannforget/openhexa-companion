@@ -86,7 +86,7 @@ def show(client: LazyClient, dataset: str, as_json: bool) -> None:
     """
     library = client.get()
     item = library.datasets.get(dataset)
-    versions = library.datasets.versions(dataset, limit=SHOWN_VERSIONS + 1)
+    versions = library.datasets.list_versions(dataset, limit=SHOWN_VERSIONS + 1)
     if len(versions) > SHOWN_VERSIONS:
         note(
             f"Showing the {SHOWN_VERSIONS} newest versions; list them all with "
@@ -124,10 +124,10 @@ def files(
     Each file names its version, also printed on stderr.
     """
     library = client.get()
-    version = library.datasets.version(dataset, version_name)
+    version = library.datasets.get_version(dataset, version_name)
     note(f"Version {version.name}")
     items = cut(
-        library.datasets.files(version, limit=fetch_limit(limit)),
+        library.datasets.list_files(version, limit=fetch_limit(limit)),
         limit,
         empty=f"Version {version.name} of dataset {dataset} has no files",
     )
@@ -173,11 +173,11 @@ def download(
     one exists. With --json, prints the files written, with their `local_path`.
     """
     library = client.get()
-    version = library.datasets.version(dataset, version_name)
+    version = library.datasets.get_version(dataset, version_name)
     if paths:
-        selected = [library.datasets.file(version, path) for path in paths]
+        selected = [library.datasets.get_file(version, path) for path in paths]
     else:
-        selected = library.datasets.files(version)
+        selected = library.datasets.list_files(version)
     targets = [(file, local_path(output, file.path)) for file in selected]
     check_targets((target for _, target in targets), force=force)
     for file, target in targets:
@@ -216,12 +216,12 @@ def urls(
     stderr. With --json, prints the dataset, version and `urls` by path.
     """
     library = client.get()
-    version = library.datasets.version(dataset, version_name)
+    version = library.datasets.get_version(dataset, version_name)
     note(f"Version {version.name}")
     if paths:
-        found = library.datasets.file_urls(version, paths)
+        found = library.datasets.get_file_urls(version, paths)
     else:
-        found = library.datasets.file_urls(version, limit=fetch_limit(limit))
+        found = library.datasets.get_file_urls(version, limit=fetch_limit(limit))
     items = cut(
         list(found.items()),
         limit,
@@ -260,7 +260,7 @@ def read(
     """
     del as_json  # The content is never JSON; the root command prints errors as JSON.
     library = client.get()
-    file = library.datasets.file(library.datasets.version(dataset, version_name), path)
+    file = library.datasets.get_file(library.datasets.get_version(dataset, version_name), path)
     with library.datasets.read(file) as stream:
         print_bytes(stream)
 
@@ -378,7 +378,7 @@ def delete(client: LazyClient, dataset: str, yes: bool, as_json: bool) -> None:
     """
     library = client.get()
     item = library.datasets.get(dataset)
-    count = len(library.datasets.versions(dataset))
+    count = len(library.datasets.list_versions(dataset))
     confirm(f"Delete dataset '{item.reference}' and its {count} version(s)", yes=yes)
     library.datasets.delete(dataset)
     note(f"Deleted dataset {item.reference}")
@@ -402,7 +402,7 @@ def versions() -> None:
 def list_versions(client: LazyClient, dataset: str, limit: int, as_json: bool) -> None:
     """List the versions of a dataset, newest first."""
     items = cut(
-        client.get().datasets.versions(dataset, limit=fetch_limit(limit)),
+        client.get().datasets.list_versions(dataset, limit=fetch_limit(limit)),
         limit,
         empty=f"Dataset {dataset} has no version yet",
     )
@@ -428,11 +428,14 @@ def update_version(
     message: str | None,
     as_json: bool,
 ) -> None:
-    """Rename a version of a dataset or change its message. With --json, prints the version."""
+    """Rename a version of a dataset or change its message.
+
+    With --json, prints the version.
+    """
     if name is None and message is None:
         raise click.UsageError("Give --name or --message")
     library = client.get()
-    version = library.datasets.version(dataset, version_name)
+    version = library.datasets.get_version(dataset, version_name)
     result = library.datasets.update_version(version, name=name, changelog=message)
     note(f"Updated version {result.name} of dataset {dataset}")
     if as_json:
@@ -454,8 +457,8 @@ def delete_version(
     the version.
     """
     library = client.get()
-    version = library.datasets.version(dataset, version_name)
-    count = len(library.datasets.files(version))
+    version = library.datasets.get_version(dataset, version_name)
+    count = len(library.datasets.list_files(version))
     confirm(
         f"Delete version '{version.name}' of dataset '{dataset}' and its {count} file(s)",
         yes=yes,
@@ -503,7 +506,10 @@ def set_attribute(client: LazyClient, dataset: str, key: str, value: str, as_jso
 @json_option
 @pass_client
 def delete_attribute(client: LazyClient, dataset: str, key: str, as_json: bool) -> None:
-    """Remove the attribute KEY of a dataset. With --json, prints the dataset."""
+    """Remove the attribute KEY of a dataset.
+
+    With --json, prints the dataset.
+    """
     item = client.get().datasets.delete_attribute(dataset, key)
     note(f"Removed {key} from {item.reference}")
     if as_json:

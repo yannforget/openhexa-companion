@@ -1,13 +1,15 @@
-"""Webapps of a workspace, especially static ones published from a directory of files."""
+"""Webapps of a workspace: listing, reading, and publishing static sites."""
 
 import base64
 import builtins
-from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from pydantic import AliasPath, Field, model_validator
+
 from openhexa.companion.transport import (
+    ApiModel,
     InvalidInputError,
     NotFoundError,
     Transport,
@@ -86,42 +88,51 @@ VERSIONS_PAGE_SIZE = 20
 EXCLUDED_DIRECTORIES = frozenset({"node_modules", "__pycache__"})
 
 
-@dataclass(frozen=True)
-class Webapp:
+class Webapp(ApiModel):
     """A webapp of the workspace."""
 
     slug: str
     name: str
-    description: str
+    description: str = ""
     type: str
     url: str
-    public: bool
-    scopes: list[str]
-    version: str | None
+    public: bool = Field(validation_alias="isPublic")
+    scopes: list[str] = Field(default_factory=list, validation_alias="allowedOperations")
+    version: str | None = Field(
+        default=None, validation_alias=AliasPath("source", "publishedVersion")
+    )
     id: str
 
 
-@dataclass(frozen=True)
-class WebappFile:
+class WebappFile(ApiModel):
     """A file of a static webapp."""
 
     path: str
-    size: int
+    size: int = 0
     content: bytes | None = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def _decode_content(cls, data: Any) -> Any:
+        if not isinstance(data, dict) or "encoding" not in data:
+            return data
+        raw = data.get("content")
+        if isinstance(raw, str):
+            decoded = base64.b64decode(raw) if data["encoding"] == "BASE64" else raw.encode("utf-8")
+            return {**data, "content": decoded}
+        return data
 
-@dataclass(frozen=True)
-class WebappVersion:
+
+class WebappVersion(ApiModel):
     """A published version of a static webapp: one change to its files."""
 
     id: str
     message: str
-    created_at: datetime
-    author: str
+    created_at: datetime = Field(validation_alias="date")
+    author: str = Field(validation_alias="authorName")
 
 
-@dataclass(frozen=True)
-class Publication:
+class Publication(ApiModel):
     """The result of publishing a static webapp."""
 
     webapp: Webapp
@@ -143,7 +154,7 @@ class Webapps:
             variables = {"workspace": self._workspace, "page": page, "perPage": per_page}
             return self._transport.query(LIST_QUERY, variables)["webapps"]
 
-        return [_webapp(item) for item in self._transport.paginate(fetch_page, limit)]
+        return [Webapp.model_validate(item) for item in self._transport.paginate(fetch_page, limit)]
 
     def get(self, slug: str) -> Webapp:
         """Get the webapp `slug`.
@@ -151,9 +162,9 @@ class Webapps:
         Raises:
             NotFoundError: The workspace has no webapp `slug`.
         """
-        return _webapp(self._find(GET_QUERY, slug))
+        return Webapp.model_validate(self._find(GET_QUERY, slug))
 
-    def files(
+    def list_files(
         self, slug: str, *, version: str | None = None, content: bool = False
     ) -> builtins.list[WebappFile]:
         """List the files of a static webapp (optionally with bytes).
@@ -164,7 +175,7 @@ class Webapps:
         # Resolve publishedVersion so readers see the live site rather than an unpublished commit.
         return self._files(slug, version or self.get(slug).version, content=content)
 
-    def versions(self, slug: str, *, limit: int | None = 20) -> builtins.list[WebappVersion]:
+    def list_versions(self, slug: str, *, limit: int | None = 20) -> builtins.list[WebappVersion]:
         """List the versions of a static webapp, newest first.
 
         Raises:
@@ -179,15 +190,7 @@ class Webapps:
             if len(batch) < VERSIONS_PAGE_SIZE:
                 break
             page += 1
-        return [
-            WebappVersion(
-                id=item["id"],
-                message=item["message"],
-                created_at=datetime.fromisoformat(item["date"]),
-                author=item["authorName"],
-            )
-            for item in items[:limit]
-        ]
+        return [WebappVersion.model_validate(item) for item in items[:limit]]
 
     def create(
         self,
@@ -223,7 +226,7 @@ class Webapps:
             reasons=WEBAPP_ERRORS,
         )
         return Publication(
-            webapp=_webapp(result["webapp"]),
+            webapp=Webapp.model_validate(result["webapp"]),
             uploaded=[file["path"] for file in files],
             deleted=[],
         )
@@ -256,7 +259,7 @@ class Webapps:
             reasons=WEBAPP_ERRORS,
         )
         return Publication(
-            webapp=_webapp(result["webapp"]),
+            webapp=Webapp.model_validate(result["webapp"]),
             uploaded=[file["path"] for file in files],
             deleted=deleted,
         )
@@ -278,7 +281,7 @@ class Webapps:
 
     def _files(self, slug: str, ref: str | None, *, content: bool) -> builtins.list[WebappFile]:
         data = self._find(FILES_QUERY, slug, ref=ref, content=content)["files"] or []
-        return [_file(item) for item in data if item["type"] == "file"]
+        return [WebappFile.model_validate(item) for item in data if item["type"] == "file"]
 
     def _find(self, query: str, slug: str, **variables: Any) -> dict[str, Any]:
         data = self._transport.query(
@@ -315,25 +318,3 @@ def package_site(source: Path) -> list[dict[str, str]]:
             }
         files.append(item)
     return files
-
-
-def _webapp(data: dict[str, Any]) -> Webapp:
-    source = data["source"]
-    return Webapp(
-        slug=data["slug"],
-        name=data["name"],
-        description=data["description"] or "",
-        type=data["type"],
-        url=data["url"],
-        public=data["isPublic"],
-        scopes=data["allowedOperations"],
-        version=source.get("publishedVersion") if source else None,
-        id=data["id"],
-    )
-
-
-def _file(data: dict[str, Any]) -> WebappFile:
-    content = data.get("content")
-    if content is not None:
-        content = base64.b64decode(content) if data["encoding"] == "BASE64" else content.encode()
-    return WebappFile(path=data["path"], size=data["size"] or 0, content=content)

@@ -84,7 +84,10 @@ def homepage(client: LazyClient, as_json: bool) -> None:
 @json_option
 @pass_client
 def update(client: LazyClient, source: TextIO, as_json: bool) -> None:
-    """Change the workspace homepage. With --json, prints the workspace."""
+    """Change the workspace homepage.
+
+    With --json, prints the workspace.
+    """
     library = client.get()
     info = library.update_homepage(source.read())
     note(f"Updated the homepage of workspace {library.workspace}")
@@ -114,7 +117,7 @@ def search(
     Give alternatives at once, such as `malaria paludisme`. Without QUERY, lists the
     most recently updated items. With --json, prints matching items with `extract`.
     """
-    catalog = client.get().catalog(types or None)
+    catalog = client.get().get_catalog(types or None)
     result = search_items(catalog.items, " ".join(query), types or None, limit)
     for kind, error in catalog.errors.items():
         note(f"Could not search {kind}s: {error}")

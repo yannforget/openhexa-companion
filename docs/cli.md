@@ -9,7 +9,7 @@ install and configure `hexa`.
 - [`hexa connections`](#hexa-connections): Read the connections of the workspace.
 - [`hexa database`](#hexa-database): Inspect and query the workspace PostgreSQL database.
 - [`hexa datasets`](#hexa-datasets): Read and publish datasets.
-- [`hexa files`](#hexa-files): Read and write the workspace files, shared by pipelines and notebooks.
+- [`hexa files`](#hexa-files): Read and write files in the workspace file storage.
 - [`hexa local`](#hexa-local): Run pipelines locally and manage the local copy of the workspace.
 - [`hexa pipelines`](#hexa-pipelines): Read, publish and run pipelines on OpenHEXA.
 - [`hexa queries`](#hexa-queries): Read and save the SQL queries of the workspace's Data Studio.
@@ -209,7 +209,9 @@ List the versions of a dataset, newest first.
 
 **`hexa datasets versions update DATASET VERSION`**
 
-Rename a version of a dataset or change its message. With --json, prints the version.
+Rename a version of a dataset or change its message.
+
+With --json, prints the version.
 
 - `--name TEXT`: New name of the version.
 - `-m, --message TEXT`: New description of what changed in the version.
@@ -239,11 +241,13 @@ With --json, prints the dataset.
 
 **`hexa datasets attributes delete DATASET KEY`**
 
-Remove the attribute KEY of a dataset. With --json, prints the dataset.
+Remove the attribute KEY of a dataset.
+
+With --json, prints the dataset.
 
 ## `hexa files`
 
-Read and write the workspace files, shared by pipelines and notebooks.
+Read and write files in the workspace file storage.
 
 PATH is relative to the root of the workspace files, such as data/cases.csv.
 
@@ -410,7 +414,9 @@ Change the name, description, schedule or default parameter values of PIPELINE.
 
 **`hexa pipelines delete PIPELINE`**
 
-Delete a pipeline with its versions and runs. With --json, prints the pipeline.
+Delete a pipeline with its versions and runs.
+
+With --json, prints the pipeline.
 
 - `-y, --yes`: Do not ask for confirmation.
 
@@ -477,13 +483,17 @@ Show a run: status, parameters, messages and outputs.
 
 **`hexa runs logs RUN_ID`**
 
-Print the logs of a run. With --follow, exits with code 5 if it does not succeed.
+Print the logs of a run.
+
+With --follow, exits with code 5 if it does not succeed.
 
 - `-f, --follow`: Keep printing new logs until the run ends.
 
 **`hexa runs stop RUN_ID`**
 
-Stop a run. With --json, prints the run, which is terminating.
+Stop a run.
+
+With --json, prints the run, which is terminating.
 
 ## `hexa search`
 
@@ -546,7 +556,9 @@ Hidden files/directories, node_modules and __pycache__ are not sent.
 
 **`hexa webapps delete WEBAPP`**
 
-Delete a webapp. With --json, prints the webapp.
+Delete a webapp.
+
+With --json, prints the webapp.
 
 - `-y, --yes`: Do not ask for confirmation.
 
@@ -579,6 +591,8 @@ workspace, whose `description` is the homepage.
 
 **`hexa workspace update`**
 
-Change the workspace homepage. With --json, prints the workspace.
+Change the workspace homepage.
+
+With --json, prints the workspace.
 
 - `--homepage FILENAME`: Replace the homepage with the Markdown in this file, or - for stdin. [required]

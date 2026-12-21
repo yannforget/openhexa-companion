@@ -91,17 +91,17 @@ def _mock_client(answer: Callable[[dict[str, Any]], dict[str, Any]]) -> Client:
 def test_file_urls_of_all_files_span_pages(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(transport, "PAGE_SIZE", 2)
     client = _mock_client(_url_answer)
-    version = client.datasets.version("pop")
+    version = client.datasets.get_version("pop")
 
-    assert client.datasets.file_urls(version) == {path: _url(path) for path in PATHS}
-    assert list(client.datasets.file_urls(version, limit=1)) == ["README.md"]
+    assert client.datasets.get_file_urls(version) == {path: _url(path) for path in PATHS}
+    assert list(client.datasets.get_file_urls(version, limit=1)) == ["README.md"]
 
 
 def test_file_urls_of_paths_keep_their_order():
     client = _mock_client(_url_answer)
-    version = client.datasets.version("pop")
+    version = client.datasets.get_version("pop")
 
-    urls = client.datasets.file_urls(version, ["data/2024.parquet", "README.md"])
+    urls = client.datasets.get_file_urls(version, ["data/2024.parquet", "README.md"])
 
     assert list(urls.items()) == [
         ("data/2024.parquet", _url("data/2024.parquet")),
@@ -111,20 +111,20 @@ def test_file_urls_of_paths_keep_their_order():
 
 def test_file_urls_of_missing_path_lists_the_files():
     client = _mock_client(_url_answer)
-    version = client.datasets.version("pop")
+    version = client.datasets.get_version("pop")
 
     with pytest.raises(NotFoundError, match=r"no file 'data/2025\.parquet'.*data/2024\.parquet"):
-        client.datasets.file_urls(version, ["README.md", "data/2025.parquet"])
+        client.datasets.get_file_urls(version, ["README.md", "data/2025.parquet"])
 
 
 def test_file_urls_need_download_permission():
     client = _mock_client(lambda body: _url_answer(body, signed=False))
-    version = client.datasets.version("pop")
+    version = client.datasets.get_version("pop")
 
     with pytest.raises(PermissionDeniedError, match="download"):
-        client.datasets.file_urls(version)
+        client.datasets.get_file_urls(version)
     with pytest.raises(PermissionDeniedError, match="download"):
-        client.datasets.file_urls(version, ["README.md"])
+        client.datasets.get_file_urls(version, ["README.md"])
 
 
 def test_cli_prints_paths_and_urls(fake_openhexa: Callable[..., list[str]]):
@@ -162,8 +162,8 @@ def test_workspace_homepage(client: Client):
 @pytest.mark.workspace
 def test_read_byte_ranges_of_large_file(client: Client):
     assert LARGE_DATASET in {dataset.slug for dataset in client.datasets.list()}
-    version = client.datasets.version(LARGE_DATASET)
-    [file] = client.datasets.files(version)
+    version = client.datasets.get_version(LARGE_DATASET)
+    [file] = client.datasets.list_files(version)
     assert file.size > 500_000_000
 
     with client.datasets.read(file, length=4) as stream:
@@ -178,7 +178,7 @@ def test_versions_span_several_pages(client: Client, monkeypatch: pytest.MonkeyP
     dataset = client.datasets.get(SHARED_DATASET)
     assert dataset.workspace != client.workspace
 
-    versions = client.datasets.versions(SHARED_DATASET)
+    versions = client.datasets.list_versions(SHARED_DATASET)
     assert len(versions) > 10
     assert len({version.id for version in versions}) == len(versions)
     assert versions[0].name == dataset.latest_version
@@ -186,11 +186,11 @@ def test_versions_span_several_pages(client: Client, monkeypatch: pytest.MonkeyP
 
 @pytest.mark.workspace
 def test_find_shared_dataset_and_version_again(client: Client):
-    latest = client.datasets.version(SHARED_DATASET)
+    latest = client.datasets.get_version(SHARED_DATASET)
     dataset = client.datasets.get(SHARED_DATASET)
     assert client.datasets.get(dataset.reference) == dataset
 
-    found = client.datasets.version(dataset.reference, version_id=latest.id)
+    found = client.datasets.get_version(dataset.reference, version_id=latest.id)
     assert found == latest
     with pytest.raises(NotFoundError, match=SHARED_DATASET):
         client.datasets.get(f"{client.workspace}/{SHARED_DATASET}")
@@ -199,7 +199,7 @@ def test_find_shared_dataset_and_version_again(client: Client):
 @pytest.mark.workspace
 def test_unknown_version_lists_valid_names(client: Client):
     with pytest.raises(NotFoundError, match="'v3'"):
-        client.datasets.version(SHARED_DATASET, "no-such-version")
+        client.datasets.get_version(SHARED_DATASET, "no-such-version")
 
 
 @pytest.mark.workspace
@@ -212,11 +212,11 @@ def test_publish_dataset(client: Client, tmp_path: Path):
         client.datasets.upload(version, local)
         client.datasets.upload(version, b'{"a": 1}', path="meta/info.json")
 
-        assert client.datasets.version(dataset.slug).name == "v1"
-        files = {file.path: file for file in client.datasets.files(version)}
+        assert client.datasets.get_version(dataset.slug).name == "v1"
+        files = {file.path: file for file in client.datasets.list_files(version)}
         assert set(files) == {"cases.csv", "meta/info.json"}
         assert files["cases.csv"].content_type == "text/csv"
-        with client.datasets.read(client.datasets.file(version, "cases.csv")) as stream:
+        with client.datasets.read(client.datasets.get_file(version, "cases.csv")) as stream:
             assert stream.read() == local.read_bytes()
 
         client.datasets.set_attribute(dataset.slug, "source", "DHIS2")
@@ -230,7 +230,7 @@ def test_publish_dataset(client: Client, tmp_path: Path):
         assert client.datasets.update(dataset.slug, description="Cases").description == "Cases"
         second = client.datasets.create_version(dataset.slug, "v2")
         client.datasets.delete_version(second)
-        assert client.datasets.version(dataset.slug) == renamed
+        assert client.datasets.get_version(dataset.slug) == renamed
     finally:
         client.datasets.delete(dataset.slug)
 

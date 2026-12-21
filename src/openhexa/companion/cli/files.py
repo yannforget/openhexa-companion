@@ -30,7 +30,7 @@ from openhexa.companion.cli.common import (
 
 @click.group()
 def files() -> None:
-    """Read and write the workspace files, shared by pipelines and notebooks.
+    """Read and write files in the workspace file storage.
 
     PATH is relative to the root of the workspace files, such as data/cases.csv.
     """

@@ -1,15 +1,17 @@
-"""Files stored in the workspace bucket, the files shared by its pipelines and notebooks."""
+"""Workspace files (the file storage attached to a workspace)."""
 
 import builtins
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from pydantic import Field, field_validator
+
 from openhexa.companion.transport import (
     PAGE_SIZE,
+    ApiModel,
     ByteStream,
     NotFoundError,
     Transport,
@@ -49,17 +51,17 @@ query WorkspaceFile($workspace: String!, $key: String!) {{
 }}
 """
 
-# Explanations of the error codes returned by file mutations.
+# Explanations of the error codes returned by bucket mutations.
 FILE_ERRORS = {
-    "INVALID_PATH": "the path is not a valid relative path",
+    "INVALID_PATH": "the path is not a valid workspace file path",
     "NOT_FOUND": "the file does not exist",
-    "PERMISSION_DENIED": "the token may not access the workspace files",
+    "PERMISSION_DENIED": "the token may not access or modify workspace files",
+    "WORKSPACE_NOT_FOUND": "the workspace does not exist or the token cannot access it",
 }
 
 
-@dataclass(frozen=True)
-class WorkspaceFile:
-    """A file or directory in the workspace files.
+class WorkspaceFile(ApiModel):
+    """A file or directory in the workspace file storage.
 
     Attributes:
         path: Path from the root of the workspace files. Directory paths end with `/`.
@@ -68,10 +70,20 @@ class WorkspaceFile:
         updated_at: When the file was last written, if known.
     """
 
-    path: str
+    path: str = Field(validation_alias="key")
     type: str
-    size: int
-    updated_at: datetime | None
+    size: int = 0
+    updated_at: datetime | None = None
+
+    @field_validator("type", mode="before")
+    @classmethod
+    def _lowercase_type(cls, value: Any) -> Any:
+        return value.lower() if isinstance(value, str) else value
+
+    @field_validator("updated_at", mode="before")
+    @classmethod
+    def _empty_to_none(cls, value: Any) -> Any:
+        return value or None
 
     @property
     def is_directory(self) -> bool:
@@ -79,7 +91,7 @@ class WorkspaceFile:
 
 
 class Files:
-    """Reads and writes the workspace files, as pipelines and notebooks see them.
+    """Reads and writes files in the workspace file storage.
 
     Paths are relative to the root of the workspace files, such as `data/cases.csv`.
     """
@@ -191,22 +203,22 @@ class Files:
         return self.get(path)
 
     def delete(self, path: str) -> None:
-        """Delete the file at `path`, or the directory at `path` with all its content.
+        """Delete the file at `path`, or the directory at `path` with everything in it.
 
         Raises:
             NotFoundError: Nothing exists at `path`.
             PermissionDeniedError: The token may not delete workspace files.
         """
-        key = self.get(path).path
+        item = self.get(path)
         self._transport.mutate(
             "deleteBucketObject",
-            {"workspaceSlug": self._workspace, "objectKey": key},
-            action=f"delete '{path}' from the files of workspace '{self._workspace}'",
+            {"workspaceSlug": self._workspace, "objectKey": item.path},
+            action=f"delete '{item.path}' from the files of workspace '{self._workspace}'",
             reasons=FILE_ERRORS,
         )
 
     def _list(self, prefix: str) -> Iterator[WorkspaceFile]:
-        """Yield the items directly under `prefix`, walking `hasNextPage` pages."""
+        """Yield the entries directly under `prefix` across all pages."""
         page = 1
         while True:
             variables = {
@@ -217,15 +229,13 @@ class Files:
             }
             objects = self._bucket(LIST_QUERY, variables)["objects"]
             for item in objects["items"]:
-                # GCS lists a directory's placeholder object under its own prefix.
-                if item["key"] != prefix:
-                    yield _file(item)
+                yield WorkspaceFile.model_validate(item)
             if not objects["hasNextPage"]:
                 return
             page += 1
 
     def _get_directory(self, path: str) -> WorkspaceFile | None:
-        """Find the directory at `path`, which may only exist through the files it holds.
+        """Find a directory at `path`, even if it has no marker object of its own.
 
         Storage creates directories implicitly when a file is written under them, without
         an object of their own.
@@ -240,7 +250,7 @@ class Files:
 
     def _get(self, key: str) -> WorkspaceFile | None:
         data = self._bucket(GET_QUERY, {"workspace": self._workspace, "key": key})["object"]
-        return _file(data) if data else None
+        return WorkspaceFile.model_validate(data) if data else None
 
     def _bucket(self, query: str, variables: dict[str, Any]) -> dict[str, Any]:
         data = self._transport.query(query, variables)["workspace"]
@@ -261,13 +271,3 @@ class Files:
 def _directory_prefix(path: str) -> str:
     path = path.strip("/")
     return f"{path}/" if path else ""
-
-
-def _file(data: dict[str, Any]) -> WorkspaceFile:
-    updated_at = data["updatedAt"]
-    return WorkspaceFile(
-        path=data["key"],
-        type=data["type"].lower(),
-        size=int(data["size"] or 0),
-        updated_at=datetime.fromisoformat(updated_at) if updated_at else None,
-    )

@@ -92,7 +92,7 @@ def show(client: LazyClient, pipeline: str, version_name: str | None, as_json: b
     """Show a pipeline and a version with its parameters."""
     library = client.get()
     item = library.pipelines.get(pipeline)
-    version = library.pipelines.version(pipeline, version_name)
+    version = library.pipelines.get_version(pipeline, version_name)
     if as_json:
         print_json(nest(item, version=version))
         return
@@ -149,7 +149,7 @@ def run(
     parameters = read_parameters(params, params_file)
     library = client.get()
     try:
-        version = library.pipelines.version(pipeline, version_name)
+        version = library.pipelines.get_version(pipeline, version_name)
     except NotFoundError as err:
         if Path(pipeline).is_dir():
             raise click.UsageError(
@@ -191,9 +191,9 @@ def source(
 ) -> None:
     """Download the source code of a pipeline version."""
     library = client.get()
-    version = library.pipelines.version(pipeline, version_name)
+    version = library.pipelines.get_version(pipeline, version_name)
     target_dir = output or Path(pipeline)
-    with zipfile.ZipFile(io.BytesIO(library.pipelines.source(version))) as archive:
+    with zipfile.ZipFile(io.BytesIO(library.pipelines.get_source(version))) as archive:
         members = [member for member in archive.infolist() if not member.is_dir()]
         targets = [(member, local_path(target_dir, member.filename)) for member in members]
         check_targets((target for _, target in targets), force=force)
@@ -265,7 +265,7 @@ def publish(
     as_json: bool,
 ) -> None:
     """Deploy the code in SOURCE as a new version of PIPELINE."""
-    version = client.get().pipelines.deploy(
+    version = client.get().pipelines.publish(
         pipeline,
         source_dir,
         version_name=version_name,
@@ -320,7 +320,7 @@ def update(
             "or --params-file"
         )
     library = client.get()
-    version = library.pipelines.version(pipeline, version_name)
+    version = library.pipelines.get_version(pipeline, version_name)
     if parameters:
         version = library.pipelines.set_defaults(version, parameters)
         values = ", ".join(f"{code}={json.dumps(value)}" for code, value in parameters.items())
@@ -355,10 +355,13 @@ def update(
 @json_option
 @pass_client
 def delete(client: LazyClient, pipeline: str, yes: bool, as_json: bool) -> None:
-    """Delete a pipeline with its versions and runs. With --json, prints the pipeline."""
+    """Delete a pipeline with its versions and runs.
+
+    With --json, prints the pipeline.
+    """
     library = client.get()
     item = library.pipelines.get(pipeline)
-    count = len(library.pipelines.versions(pipeline))
+    count = len(library.pipelines.list_versions(pipeline))
     confirm(f"Delete pipeline '{item.code}' and its {count} version(s) and runs", yes=yes)
     library.pipelines.delete(pipeline)
     note(f"Deleted pipeline {item.code}")
@@ -379,7 +382,7 @@ def versions() -> None:
 def list_versions(client: LazyClient, pipeline: str, limit: int, as_json: bool) -> None:
     """List the versions of a pipeline, newest first."""
     items = cut(
-        client.get().pipelines.versions(pipeline, limit=fetch_limit(limit)),
+        client.get().pipelines.list_versions(pipeline, limit=fetch_limit(limit)),
         limit,
         empty=f"Pipeline {pipeline} has no version yet",
     )
@@ -403,7 +406,7 @@ def delete_version(
 ) -> None:
     """Delete a version of a pipeline with its runs."""
     library = client.get()
-    version = library.pipelines.version(pipeline, version_name)
+    version = library.pipelines.get_version(pipeline, version_name)
     confirm(f"Delete version '{version.label}' of pipeline '{pipeline}' and its runs", yes=yes)
     library.pipelines.delete_version(version)
     note(f"Deleted version {version.label} of pipeline {pipeline}")
@@ -505,7 +508,10 @@ def show_run(client: LazyClient, run_id: str, as_json: bool) -> None:
 @json_option
 @pass_client
 def logs(client: LazyClient, run_id: str, follow: bool, as_json: bool) -> None:
-    """Print the logs of a run. With --follow, exits with code 5 if it does not succeed."""
+    """Print the logs of a run.
+
+    With --follow, exits with code 5 if it does not succeed.
+    """
     library = client.get()
     if follow:
         run_item = _follow_run(library, run_id, print_logs=not as_json)
@@ -525,7 +531,10 @@ def logs(client: LazyClient, run_id: str, follow: bool, as_json: bool) -> None:
 @json_option
 @pass_client
 def stop(client: LazyClient, run_id: str, as_json: bool) -> None:
-    """Stop a run. With --json, prints the run, which is terminating."""
+    """Stop a run.
+
+    With --json, prints the run, which is terminating.
+    """
     run_item = client.get().runs.stop(run_id)
     note(f"Stopping run {run_id}")
     if as_json:

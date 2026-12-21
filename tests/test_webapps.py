@@ -36,9 +36,9 @@ def test_create_publish_and_delete(client: Client, tmp_path: Path):
 
         assert published.deleted == ["old.txt"]
         assert published.webapp.version != created.webapp.version
-        files = {file.path: file.content for file in client.webapps.files(slug, content=True)}
+        files = {file.path: file.content for file in client.webapps.list_files(slug, content=True)}
         assert files == {"index.html": b"<h1>second</h1>", "logo.png": BINARY}
-        assert client.webapps.versions(slug)[0].message == "second"
+        assert client.webapps.list_versions(slug)[0].message == "second"
     finally:
         client.webapps.delete(slug)
 

@@ -182,7 +182,7 @@ def register(server: MCPServer, access: Access) -> None:
         """
 
         def run(client: Client) -> tuple[Catalog, SearchResult]:
-            catalog = client.catalog(types)
+            catalog = client.get_catalog(types)
             return catalog, search(catalog.items, query, types, limit)
 
         catalog, result = await access.run(workspace, run)

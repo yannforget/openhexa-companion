@@ -8,7 +8,13 @@ from urllib.parse import urlsplit
 from mcp.server.mcpserver import MCPServer
 from pydantic import BaseModel, Field, JsonValue
 
-from openhexa.companion import Client, Dataset, DatasetVersion, SavedQuerySummary
+from openhexa.companion import (
+    Client,
+    Dataset,
+    DatasetVersion,
+    NotFoundError,
+    SavedQuerySummary,
+)
 from openhexa.companion.server.tools import (
     DEFAULT_LIST_LIMIT,
     READ_ONLY,
@@ -211,15 +217,18 @@ def register(server: MCPServer, access: Access) -> None:
 
         def read(client: Client) -> tuple[Dataset, list[DatasetVersion], str | None, str | None]:
             item = client.datasets.get(dataset)
-            versions = client.datasets.versions(dataset)
+            versions = client.datasets.list_versions(dataset)
             if version is not None:
                 selected = _find_version(client, dataset, version)
             elif versions:
                 selected = versions[0]
             else:
                 return item, versions, None, None
-            readme_file = client.datasets.find_file(selected, README_PATH)
-            if readme_file is None or readme_file.size == 0:
+            try:
+                readme_file = client.datasets.get_file(selected, README_PATH)
+            except NotFoundError:
+                return item, versions, None, None
+            if readme_file.size == 0:
                 return item, versions, None, None
             with client.datasets.read(
                 readme_file, length=min(readme_file.size, README_MAX_BYTES)
@@ -275,7 +284,7 @@ def register(server: MCPServer, access: Access) -> None:
             found = _find_version(client, dataset, version)
             return found, [
                 FileSummary(path=f.path, size=f.size, content_type=f.content_type)
-                for f in client.datasets.files(found)
+                for f in client.datasets.list_files(found)
             ]
 
         found, items = await access.run(workspace, files)
@@ -322,10 +331,10 @@ def register(server: MCPServer, access: Access) -> None:
         def file_urls(client: Client) -> tuple[DatasetVersion, dict[str, str], int]:
             found = _find_version(client, dataset, version)
             if paths is not None:
-                urls = client.datasets.file_urls(found, paths, limit=limit)
+                urls = client.datasets.get_file_urls(found, paths, limit=limit)
                 return found, urls, len(set(paths))
-            urls = client.datasets.file_urls(found, limit=limit + 1)
-            total = len(urls) if len(urls) <= limit else client.datasets.file_count(found)
+            urls = client.datasets.get_file_urls(found, limit=limit + 1)
+            total = len(urls) if len(urls) <= limit else client.datasets.count_files(found)
             return found, dict(list(urls.items())[:limit]), total
 
         found, urls, total = await access.run(workspace, file_urls)
@@ -351,7 +360,7 @@ def register(server: MCPServer, access: Access) -> None:
         workspace: WorkspaceArg, limit: ListLimitArg = DEFAULT_LIST_LIMIT
     ) -> TableList:
         """List the tables of an OpenHEXA workspace's PostgreSQL database, with row counts."""
-        items = await access.run(workspace, lambda client: client.database.tables())
+        items = await access.run(workspace, lambda client: client.database.list_tables())
         return TableList(
             workspace=workspace,
             tables=[TableSummary(table=t.name, rows=t.rows) for t in items[:limit]],
@@ -366,7 +375,7 @@ def register(server: MCPServer, access: Access) -> None:
     )
     async def get_database_table(workspace: WorkspaceArg, table: TableArg) -> TableDetails:
         """Read the columns, PostgreSQL types and row count of an OpenHEXA database table."""
-        item = await access.run(workspace, lambda client: client.database.table(table))
+        item = await access.run(workspace, lambda client: client.database.get_table(table))
         return TableDetails(
             workspace=workspace,
             table=item.name,
@@ -490,10 +499,10 @@ def register(server: MCPServer, access: Access) -> None:
 
 def _find_version(client: Client, dataset: str, version: str | None) -> DatasetVersion:
     if version is None:
-        return client.datasets.version(dataset)
+        return client.datasets.get_version(dataset)
     if is_uuid(version):
-        return client.datasets.version(dataset, version_id=version)
-    return client.datasets.version(dataset, version)
+        return client.datasets.get_version(dataset, version_id=version)
+    return client.datasets.get_version(dataset, version)
 
 
 def _dataset_fields(workspace: str, dataset: Dataset) -> dict[str, Any]:

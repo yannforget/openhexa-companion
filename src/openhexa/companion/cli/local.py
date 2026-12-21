@@ -710,7 +710,7 @@ def _resolve_dataset(library: Client, item: str, name: str) -> _Copy:
     dataset, at, version_name = name.partition("@")
     if at and not version_name:
         raise click.UsageError(f"Invalid item '{item}': give a version after @")
-    version = library.datasets.version(dataset, version_name or None)
+    version = library.datasets.get_version(dataset, version_name or None)
     if version.workspace != library.workspace:
         reference = f"{version.workspace}/{version.dataset}"
         try:
@@ -730,7 +730,7 @@ def _resolve_dataset(library: Client, item: str, name: str) -> _Copy:
     folder = local_path(LOCAL_WORKSPACE / "datasets", f"{version.dataset}/{version.name}")
     downloads = [
         _Download(local_path(folder, f.path), f.size, _stream_reader(library.datasets.read, f))
-        for f in library.datasets.files(version)
+        for f in library.datasets.list_files(version)
     ]
     return _Copy(
         item, folder, downloads, {"dataset": version.dataset, "version": version.name}, folder=True

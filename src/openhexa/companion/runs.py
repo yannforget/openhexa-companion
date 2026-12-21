@@ -1,9 +1,10 @@
 """Runs of the pipelines of a workspace."""
 
 import builtins
-from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal
+
+from pydantic import AliasPath, Field, field_validator, model_validator
 
 from openhexa.companion.pipelines import (
     Pipelines,
@@ -12,6 +13,7 @@ from openhexa.companion.pipelines import (
     version_label,
 )
 from openhexa.companion.transport import (
+    ApiModel,
     InvalidInputError,
     NotFoundError,
     Transport,
@@ -39,22 +41,10 @@ RUN_FIELDS = """
   pipeline { code workspace { slug } }
 """
 
-RUN_DETAILS_FIELDS = """
-  logs
-  messages { message priority timestamp }
-  outputs {
-    __typename
-    ... on BucketObject { key size }
-    ... on DatabaseTable { tableName: name }
-    ... on GenericOutput { genericName: name genericType: type uri }
-  }
-  datasetVersions { id name dataset { slug workspace { slug } } }
-"""
-
 LIST_QUERY = f"""
 query PipelineRuns($workspace: String!, $code: String!, $page: Int!, $perPage: Int!) {{
   pipelineByCode(workspaceSlug: $workspace, code: $code) {{
-    runs(page: $page, perPage: $perPage, orderBy: EXECUTION_DATE_DESC) {{
+    runs(page: $page, perPage: $perPage) {{
       totalPages
       items {{ {RUN_FIELDS} }}
     }}
@@ -66,34 +56,47 @@ GET_QUERY = f"""
 query PipelineRun($id: UUID!) {{
   pipelineRun(id: $id) {{
     {RUN_FIELDS}
-    {RUN_DETAILS_FIELDS}
+    logs
+    messages {{ message priority timestamp }}
+    outputs {{
+      __typename
+      ... on BucketObject {{ key size }}
+      ... on DatabaseTable {{ tableName: name }}
+      ... on GenericOutput {{ genericName: name genericType: type uri }}
+    }}
+    datasetVersions {{ id name dataset {{ slug workspace {{ slug }} }} }}
   }}
 }}
 """
 
 # Explanations of the error codes returned when starting or stopping a run.
 RUN_ERRORS = {
-    "INVALID_CONFIG": "a parameter value does not match the type of its parameter",
-    "PERMISSION_DENIED": "the token may not run this pipeline",
+    "INVALID_CONFIG": "a parameter value is missing or does not match its type",
+    "INVALID_TIMEOUT_VALUE": "the pipeline's timeout is not valid",
+    "PERMISSION_DENIED": "the token may not run or stop this pipeline",
     "PIPELINE_ALREADY_COMPLETED": "the run has already finished",
-    "PIPELINE_ALREADY_STOPPED": "the run is already stopped or stopping",
+    "PIPELINE_ALREADY_STOPPED": "the run is already stopping or stopped",
+    "PIPELINE_DOES_NOT_SUPPORT_PARAMETERS": "this pipeline does not take parameters",
     "PIPELINE_NOT_FOUND": "the pipeline or run does not exist",
     "PIPELINE_RUNS_LIMIT_REACHED": "the organization has reached its limit of runs",
     "PIPELINE_VERSION_NOT_FOUND": "the version does not exist",
 }
 
 
-@dataclass(frozen=True)
-class RunMessage:
+class RunMessage(ApiModel):
     """A message logged by a pipeline with `current_run.log_*`."""
 
     priority: str
     message: str
-    timestamp: datetime | None
+    timestamp: datetime | None = None
+
+    @field_validator("timestamp", mode="before")
+    @classmethod
+    def _empty_to_none(cls, value: Any) -> Any:
+        return value or None
 
 
-@dataclass(frozen=True)
-class RunOutput:
+class RunOutput(ApiModel):
     """Something a run produced and declared as an output."""
 
     type: str
@@ -101,38 +104,67 @@ class RunOutput:
     uri: str | None = None
     size: int | None = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def _from_graphql_union(cls, data: Any) -> Any:
+        if not isinstance(data, dict) or "__typename" not in data:
+            return data
+        match data["__typename"]:
+            case "BucketObject":
+                return {"type": "file", "name": data["key"], "size": data["size"]}
+            case "DatabaseTable":
+                return {"type": "table", "name": data["tableName"]}
+            case _:
+                return {
+                    "type": data["genericType"],
+                    "name": data["genericName"] or "",
+                    "uri": data["uri"],
+                }
 
-@dataclass(frozen=True)
-class RunDatasetVersion:
+
+class RunDatasetVersion(ApiModel):
     """A dataset version a run published."""
 
-    dataset: str
-    workspace: str
-    version: str
-    version_id: str
+    dataset: str = Field(validation_alias=AliasPath("dataset", "slug"))
+    workspace: str = Field(validation_alias=AliasPath("dataset", "workspace", "slug"))
+    version: str = Field(validation_alias="name")
+    version_id: str = Field(validation_alias="id")
 
 
-@dataclass(frozen=True)
-class Run:
+class Run(ApiModel):
     """A run of a pipeline, including logs, messages and outputs when fetched with `get`."""
 
     id: str
-    pipeline: str
+    pipeline: str = Field(validation_alias=AliasPath("pipeline", "code"))
     status: str
-    started_at: datetime | None
-    duration: int
-    trigger: str | None
+    started_at: datetime | None = Field(default=None, validation_alias="executionDate")
+    duration: int = 0
+    trigger: str | None = Field(default=None, validation_alias="triggerMode")
     progress: int
-    parameters: dict[str, Any]
-    version: str | None
-    version_id: str | None
-    user: str | None
-    timeout: int | None
-    stopped_by: str | None
+    parameters: dict[str, Any] = Field(default_factory=dict, validation_alias="config")
+    version: str | None = None
+    version_id: str | None = Field(default=None, validation_alias=AliasPath("version", "id"))
+    user: str | None = Field(default=None, validation_alias=AliasPath("user", "displayName"))
+    timeout: int | None = None
+    stopped_by: str | None = Field(
+        default=None, validation_alias=AliasPath("stoppedBy", "displayName")
+    )
     logs: str = ""
-    messages: list[RunMessage] = field(default_factory=list)
-    outputs: list[RunOutput] = field(default_factory=list)
-    dataset_versions: list[RunDatasetVersion] = field(default_factory=list)
+    messages: list[RunMessage] = Field(default_factory=list)
+    outputs: list[RunOutput] = Field(default_factory=list)
+    dataset_versions: list[RunDatasetVersion] = Field(default_factory=list)
+
+    @field_validator("started_at", mode="before")
+    @classmethod
+    def _empty_to_none(cls, value: Any) -> Any:
+        return value or None
+
+    @field_validator("version", mode="before")
+    @classmethod
+    def _format_version(cls, value: Any) -> Any:
+        if isinstance(value, dict):
+            return version_label(value["name"], value["versionNumber"])
+        return value
 
     @property
     def finished(self) -> bool:
@@ -166,7 +198,7 @@ class Runs:
             )
             return data["runs"]
 
-        return [_run(item) for item in self._transport.paginate(fetch_page, limit)]
+        return [Run.model_validate(item) for item in self._transport.paginate(fetch_page, limit)]
 
     def get(self, run_id: str) -> Run:
         """Get a run with its status, logs, messages, outputs and published dataset versions.
@@ -179,7 +211,7 @@ class Runs:
         data = self._transport.query(GET_QUERY, {"id": run_id})["pipelineRun"]
         if data is None or data["pipeline"]["workspace"]["slug"] != self._workspace:
             raise NotFoundError(f"Run '{run_id}' not found in workspace '{self._workspace}'")
-        return _run(data)
+        return Run.model_validate(data)
 
     def start(
         self,
@@ -218,7 +250,7 @@ class Runs:
             f"in workspace '{self._workspace}'",
             reasons=RUN_ERRORS,
         )
-        return _run(result["run"])
+        return Run.model_validate(result["run"])
 
     def stop(self, run_id: str) -> Run:
         """Ask OpenHEXA to stop a run and return its updated state.
@@ -237,56 +269,3 @@ class Runs:
             reasons=RUN_ERRORS,
         )
         return self.get(run_id)
-
-
-def _run(data: dict[str, Any]) -> Run:
-    version = data["version"]
-    started_at = data["executionDate"]
-    return Run(
-        id=data["id"],
-        pipeline=data["pipeline"]["code"],
-        status=data["status"],
-        started_at=datetime.fromisoformat(started_at) if started_at else None,
-        duration=data["duration"] or 0,
-        trigger=data["triggerMode"],
-        progress=data["progress"],
-        parameters=data["config"] or {},
-        version=version_label(version["name"], version["versionNumber"]) if version else None,
-        version_id=version["id"] if version else None,
-        user=data["user"]["displayName"] if data["user"] else None,
-        timeout=data["timeout"],
-        stopped_by=data["stoppedBy"]["displayName"] if data["stoppedBy"] else None,
-        logs=data.get("logs") or "",
-        messages=[_message(item) for item in data.get("messages") or ()],
-        outputs=[_output(item) for item in data.get("outputs") or ()],
-        dataset_versions=[
-            RunDatasetVersion(
-                dataset=item["dataset"]["slug"],
-                workspace=item["dataset"]["workspace"]["slug"],
-                version=item["name"],
-                version_id=item["id"],
-            )
-            for item in data.get("datasetVersions") or ()
-        ],
-    )
-
-
-def _message(data: dict[str, Any]) -> RunMessage:
-    timestamp = data["timestamp"]
-    return RunMessage(
-        priority=data["priority"],
-        message=data["message"],
-        timestamp=datetime.fromisoformat(timestamp) if timestamp else None,
-    )
-
-
-def _output(data: dict[str, Any]) -> RunOutput:
-    match data["__typename"]:
-        case "BucketObject":
-            return RunOutput(type="file", name=data["key"], size=data["size"])
-        case "DatabaseTable":
-            return RunOutput(type="table", name=data["tableName"])
-        case _:
-            return RunOutput(
-                type=data["genericType"], name=data["genericName"] or "", uri=data["uri"]
-            )

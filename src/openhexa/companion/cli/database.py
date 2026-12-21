@@ -39,7 +39,7 @@ def database() -> None:
 def tables(client: LazyClient, limit: int | None, as_json: bool) -> None:
     """List the tables of the workspace database."""
     items = cut(
-        client.get().database.tables(limit=fetch_limit(limit)),
+        client.get().database.list_tables(limit=fetch_limit(limit)),
         limit,
         empty="The workspace database has no tables",
     )
@@ -55,7 +55,7 @@ def tables(client: LazyClient, limit: int | None, as_json: bool) -> None:
 @pass_client
 def show(client: LazyClient, table: str, as_json: bool) -> None:
     """Show a database table, its row count and its columns."""
-    item = client.get().database.table(table)
+    item = client.get().database.get_table(table)
     if as_json:
         print_json(item)
         return
@@ -131,7 +131,7 @@ def exec_command(client: LazyClient, command: tuple[str, ...], write: bool, as_j
     `hexa database exec -- psql -c "select count(*) from cases"`.
     """
     del as_json  # COMMAND prints its own output; the root command prints errors as JSON.
-    item = client.get().database.credentials(read_only=not write)
+    item = client.get().database.get_credentials(read_only=not write)
     env = os.environ | {
         "PGHOST": item.host,
         "PGPORT": str(item.port),

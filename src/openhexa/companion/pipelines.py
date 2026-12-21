@@ -5,12 +5,14 @@ import base64
 import builtins
 import io
 import zipfile
-from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from pydantic import AliasPath, Field, field_validator, model_validator
+
 from openhexa.companion.transport import (
+    ApiModel,
     InvalidInputError,
     NotFoundError,
     Transport,
@@ -112,8 +114,7 @@ DEPLOY_ERRORS = {
 WORKSPACE_DIRECTORY = "workspace"
 
 
-@dataclass(frozen=True)
-class Pipeline:
+class Pipeline(ApiModel):
     """A pipeline of the workspace.
 
     Attributes:
@@ -130,15 +131,28 @@ class Pipeline:
 
     code: str
     name: str
-    description: str
+    description: str = ""
     type: str
-    schedule: str | None
-    current_version: str | None
+    schedule: str | None = None
+    current_version: str | None = None
     id: str
 
+    @model_validator(mode="before")
+    @classmethod
+    def _default_name(cls, data: Any) -> Any:
+        if isinstance(data, dict) and not data.get("name") and "code" in data:
+            return {**data, "name": data["code"]}
+        return data
 
-@dataclass(frozen=True)
-class PipelineParameter:
+    @field_validator("current_version", mode="before")
+    @classmethod
+    def _format_version(cls, value: Any) -> Any:
+        if isinstance(value, dict):
+            return version_label(value["name"], value["versionNumber"])
+        return value
+
+
+class PipelineParameter(ApiModel):
     """A parameter declared with `@parameter` in a pipeline version.
 
     Attributes:
@@ -157,13 +171,12 @@ class PipelineParameter:
     type: str
     required: bool
     multiple: bool
-    default: Any
-    choices: list[Any] | None
-    help: str | None
+    default: Any = None
+    choices: list[Any] | None = None
+    help: str | None = None
 
 
-@dataclass(frozen=True)
-class PipelineVersion:
+class PipelineVersion(ApiModel):
     """A deployed version of a pipeline.
 
     Attributes:
@@ -180,15 +193,15 @@ class PipelineVersion:
         id: OpenHEXA identifier.
     """
 
-    pipeline: str
-    number: int
-    name: str | None
-    description: str | None
-    external_link: str | None
+    pipeline: str = Field(validation_alias=AliasPath("pipeline", "code"))
+    number: int = Field(validation_alias="versionNumber")
+    name: str | None = None
+    description: str | None = None
+    external_link: str | None = None
     created_at: datetime
-    timeout: int | None
-    parameters: list[PipelineParameter]
-    config: dict[str, Any]
+    timeout: int | None = None
+    parameters: list[PipelineParameter] = Field(default_factory=list)
+    config: dict[str, Any] = Field(default_factory=dict)
     id: str
 
     @property
@@ -197,8 +210,7 @@ class PipelineVersion:
         return version_label(self.name, self.number)
 
 
-@dataclass(frozen=True)
-class SourceFile:
+class SourceFile(ApiModel):
     """A file of the source code of a pipeline version.
 
     Attributes:
@@ -209,7 +221,7 @@ class SourceFile:
 
     path: str
     size: int
-    text: str | None
+    text: str | None = None
 
 
 class Pipelines:
@@ -240,7 +252,9 @@ class Pipelines:
             }
             return self._transport.query(LIST_QUERY, variables)["pipelines"]
 
-        return [_pipeline(item) for item in self._transport.paginate(fetch_page, limit)]
+        return [
+            Pipeline.model_validate(item) for item in self._transport.paginate(fetch_page, limit)
+        ]
 
     def get(self, code: str) -> Pipeline:
         """Get the pipeline `code`.
@@ -248,9 +262,9 @@ class Pipelines:
         Raises:
             NotFoundError: The workspace has no pipeline `code`.
         """
-        return _pipeline(self._find(GET_QUERY, code))
+        return Pipeline.model_validate(self._find(GET_QUERY, code))
 
-    def versions(
+    def list_versions(
         self, pipeline: str, *, limit: int | None = None
     ) -> builtins.list[PipelineVersion]:
         """List the versions of a pipeline, newest first.
@@ -266,9 +280,12 @@ class Pipelines:
         def fetch_page(page: int, per_page: int) -> dict[str, Any]:
             return self._find(VERSIONS_QUERY, pipeline, page=page, perPage=per_page)["versions"]
 
-        return [_version(item) for item in self._transport.paginate(fetch_page, limit)]
+        return [
+            PipelineVersion.model_validate(item)
+            for item in self._transport.paginate(fetch_page, limit)
+        ]
 
-    def version(
+    def get_version(
         self, pipeline: str, name: str | None = None, *, version_id: str | None = None
     ) -> PipelineVersion:
         """Get a version of a pipeline: by name, by ID, or the latest one by default.
@@ -283,7 +300,7 @@ class Pipelines:
         if name is not None and version_id is not None:
             raise InvalidInputError("Give either a version name or a version ID, not both")
         if name is not None:
-            versions = self.versions(pipeline)
+            versions = self.list_versions(pipeline)
             # A name given when deploying wins over a number, since a version may be named `v2`.
             for version in versions:
                 if version.name == name:
@@ -303,15 +320,15 @@ class Pipelines:
                     f"Pipeline '{pipeline}' in workspace '{self._workspace}' has no version "
                     f"with ID '{version_id}'"
                 )
-            return _version(data)
+            return PipelineVersion.model_validate(data)
         data = self._find(LATEST_VERSION_QUERY, pipeline)["currentVersion"]
         if data is None:
             raise NotFoundError(
                 f"Pipeline '{pipeline}' in workspace '{self._workspace}' has no version yet"
             )
-        return _version(data)
+        return PipelineVersion.model_validate(data)
 
-    def source(self, version: PipelineVersion) -> bytes:
+    def get_source(self, version: PipelineVersion) -> bytes:
         """Download the source code of a pipeline version, as a ZIP archive.
 
         Raises:
@@ -325,14 +342,14 @@ class Pipelines:
             )
         return base64.b64decode(data["zipfile"])
 
-    def files(self, version: PipelineVersion) -> builtins.list[SourceFile]:
+    def list_files(self, version: PipelineVersion) -> builtins.list[SourceFile]:
         """Read the files of the source code of a pipeline version.
 
         Raises:
             NotFoundError: The version no longer exists.
         """
         files: builtins.list[SourceFile] = []
-        with zipfile.ZipFile(io.BytesIO(self.source(version))) as archive:
+        with zipfile.ZipFile(io.BytesIO(self.get_source(version))) as archive:
             for entry in archive.infolist():
                 if entry.is_dir():
                     continue
@@ -394,9 +411,9 @@ class Pipelines:
             action=f"create pipeline '{name}' in workspace '{self._workspace}'",
             reasons=DEPLOY_ERRORS,
         )
-        return _version(result["pipelineVersion"])
+        return PipelineVersion.model_validate(result["pipelineVersion"])
 
-    def deploy(
+    def publish(
         self,
         pipeline: str,
         source: Path,
@@ -405,12 +422,12 @@ class Pipelines:
         description: str | None = None,
         external_link: str | None = None,
     ) -> PipelineVersion:
-        """Deploy the code in the directory `source` as a new version of a pipeline.
+        """Publish the code in the directory `source` as a new version of a pipeline.
 
         Raises:
             InvalidInputError: `source` is not a pipeline directory.
             NotFoundError: The workspace has no such pipeline.
-            PermissionDeniedError: The token may not deploy the pipeline.
+            PermissionDeniedError: The token may not publish the pipeline.
             APIError: OpenHEXA rejected the version.
         """
         archive, timeout = package_pipeline(source)
@@ -426,11 +443,11 @@ class Pipelines:
                 "timeout": timeout,
             },
             f"details pipelineVersion {{ {VERSION_FIELDS} }}",
-            action=f"deploy a new version of pipeline '{pipeline}' in workspace "
+            action=f"publish a new version of pipeline '{pipeline}' in workspace "
             f"'{self._workspace}'",
             reasons={**DEPLOY_ERRORS, "PIPELINE_NOT_FOUND": "the pipeline does not exist"},
         )
-        return _version(result["pipelineVersion"])
+        return PipelineVersion.model_validate(result["pipelineVersion"])
 
     def update(
         self,
@@ -470,7 +487,7 @@ class Pipelines:
                 "editors and admins can",
             },
         )
-        return _pipeline(result["pipeline"])
+        return Pipeline.model_validate(result["pipeline"])
 
     def set_defaults(self, version: PipelineVersion, values: dict[str, Any]) -> PipelineVersion:
         """Set default parameter values of a pipeline version, keeping the others.
@@ -503,7 +520,7 @@ class Pipelines:
                 "editors and admins can",
             },
         )
-        return _version(result["pipelineVersion"])
+        return PipelineVersion.model_validate(result["pipelineVersion"])
 
     def delete(self, pipeline: str) -> None:
         """Delete a pipeline with its versions and runs.
@@ -629,46 +646,3 @@ def _declared_timeout(tree: ast.Module) -> int | None:
                 if isinstance(val, int) and not isinstance(val, bool):
                     return val
     return None
-
-
-def _pipeline(data: dict[str, Any]) -> Pipeline:
-    current = data["currentVersion"]
-    return Pipeline(
-        code=data["code"],
-        name=data["name"] or data["code"],
-        description=data["description"] or "",
-        type=data["type"],
-        schedule=data["schedule"],
-        current_version=version_label(current["name"], current["versionNumber"])
-        if current
-        else None,
-        id=data["id"],
-    )
-
-
-def _version(data: dict[str, Any]) -> PipelineVersion:
-    return PipelineVersion(
-        pipeline=data["pipeline"]["code"],
-        number=data["versionNumber"],
-        name=data["name"],
-        description=data["description"],
-        external_link=data.get("externalLink"),
-        created_at=datetime.fromisoformat(data["createdAt"]),
-        timeout=data["timeout"],
-        parameters=[_parameter(item) for item in data["parameters"]],
-        config=data["config"] or {},
-        id=data["id"],
-    )
-
-
-def _parameter(data: dict[str, Any]) -> PipelineParameter:
-    return PipelineParameter(
-        code=data["code"],
-        name=data["name"],
-        type=data["type"],
-        required=data["required"],
-        multiple=data["multiple"],
-        default=data["default"],
-        choices=data["choices"],
-        help=data["help"],
-    )

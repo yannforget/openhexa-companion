@@ -31,6 +31,6 @@ def test_connections_and_database(client: Client):
         secret_codes = {field.code for field in connection.fields if field.secret}
         assert all(connection.values()[code] is None for code in secret_codes)
 
-    credentials = client.database.credentials(read_only=True)
+    credentials = client.database.get_credentials(read_only=True)
     assert credentials.url.startswith("postgresql://")
     assert credentials.password not in repr(credentials)

@@ -357,8 +357,39 @@ async def _account_payload(config: Config, store: Store, session: Session | None
             {"slug": ws.slug, "name": ws.name, "token_rejected": ws.token_rejected}
             for ws in workspaces
         ],
-        "grants": [_grant_view(grant) for grant in grants],
-        "cli_sessions": [_cli_session_view(item) for item in cli_sessions],
+        "grants": [
+            {
+                "id": grant.grant_id,
+                "name": (
+                    client := OAuthClientInformationFull.model_validate_json(grant.client_info)
+                ).client_name
+                or "An unnamed application",
+                "hosts": ", ".join(
+                    sorted({urlsplit(str(uri)).netloc for uri in client.redirect_uris or []})
+                ),
+                "created_at": _iso(grant.created_at),
+                "last_used_at": _iso(grant.last_used_at),
+                "workspaces": {
+                    slug: level.value for slug, level in sorted(grant.workspaces.items())
+                },
+            }
+            for grant in grants
+        ],
+        "cli_sessions": [
+            {
+                "id": item.session_id,
+                "grant_id": item.grant_id,
+                "client_name": OAuthClientInformationFull.model_validate_json(
+                    item.client_info
+                ).client_name
+                or "An unnamed application",
+                "workspace": item.workspace,
+                "level": item.level.value,
+                "created_at": _iso(item.created_at),
+                "expires_at": _iso(item.expires_at),
+            }
+            for item in cli_sessions
+        ],
     }
 
 
@@ -471,32 +502,6 @@ def _preset_payloads() -> list[dict[str, str]]:
         {"id": preset.id.value, "label": preset.label, "description": preset.description}
         for preset in PRESETS
     ]
-
-
-def _grant_view(grant: UserGrant) -> dict[str, Any]:
-    client = OAuthClientInformationFull.model_validate_json(grant.client_info)
-    hosts = sorted({urlsplit(str(uri)).netloc for uri in client.redirect_uris or []})
-    return {
-        "id": grant.grant_id,
-        "name": client.client_name or "An unnamed application",
-        "hosts": ", ".join(hosts),
-        "created_at": _iso(grant.created_at),
-        "last_used_at": _iso(grant.last_used_at),
-        "workspaces": {slug: level.value for slug, level in sorted(grant.workspaces.items())},
-    }
-
-
-def _cli_session_view(item: ActiveCliSession) -> dict[str, Any]:
-    client = OAuthClientInformationFull.model_validate_json(item.client_info)
-    return {
-        "id": item.session_id,
-        "grant_id": item.grant_id,
-        "client_name": client.client_name or "An unnamed application",
-        "workspace": item.workspace,
-        "level": item.level.value,
-        "created_at": _iso(item.created_at),
-        "expires_at": _iso(item.expires_at),
-    }
 
 
 def _json_ok(data: Any, *, status: int = 200) -> JSONResponse:

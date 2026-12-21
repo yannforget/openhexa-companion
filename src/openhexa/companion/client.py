@@ -2,11 +2,11 @@
 
 import builtins
 from collections.abc import Iterable
-from dataclasses import dataclass, field
 from types import TracebackType
 from typing import Any, Self
 
 import httpx2
+from pydantic import AliasPath, Field, field_validator
 
 from openhexa.companion.database import Database, SavedQueries
 from openhexa.companion.datasets import Datasets
@@ -15,6 +15,7 @@ from openhexa.companion.pipelines import Pipelines
 from openhexa.companion.runs import Runs
 from openhexa.companion.search import Catalog, fetch_catalog
 from openhexa.companion.transport import (
+    ApiModel,
     AuthenticationError,
     InvalidInputError,
     NotFoundError,
@@ -68,44 +69,50 @@ query Connection($workspace: String!, $slug: String!) {{
 """
 
 
-@dataclass(frozen=True)
-class User:
+class User(ApiModel):
     """An OpenHEXA user."""
 
     id: str
     email: str
 
 
-@dataclass(frozen=True)
-class Workspace:
+class Workspace(ApiModel):
     """An OpenHEXA workspace."""
 
     slug: str
     name: str
-    description: str
-    configuration: dict[str, Any]
-    docker_image: str | None
-    public_files_url: str | None
+    description: str = ""
+    configuration: dict[str, Any] = Field(default_factory=dict)
+    docker_image: str | None = None
+    public_files_url: str | None = Field(
+        default=None, validation_alias=AliasPath("publicFiles", "url")
+    )
+
+    @field_validator("docker_image", mode="before")
+    @classmethod
+    def _empty_to_none(cls, value: str | None) -> str | None:
+        return value or None
 
 
-@dataclass(frozen=True)
-class ConnectionField:
-    """A field of a connection. Secret values are hidden from `repr`."""
+class ConnectionField(ApiModel):
+    """A field of a connection.
+
+    Secret values are hidden from `repr`.
+    """
 
     code: str
     secret: bool
-    value: str | None = field(repr=False)
+    value: str | None = Field(repr=False)
 
 
-@dataclass(frozen=True)
-class Connection:
+class Connection(ApiModel):
     """Credentials for an external system configured in the workspace."""
 
     slug: str
     name: str
     type: str
-    description: str
-    fields: list[ConnectionField]
+    description: str = ""
+    fields: list[ConnectionField] = Field(default_factory=list)
 
     def values(self, *, include_secrets: bool = False) -> dict[str, str | None]:
         """Return field values by code, including secrets only when requested."""
@@ -127,7 +134,7 @@ class Connections:
         data = self._transport.query(CONNECTIONS_QUERY, {"workspace": self._workspace})["workspace"]
         if data is None:
             raise workspace_not_found(self._transport, self._workspace)
-        return [_connection(item) for item in data["connections"]]
+        return [Connection.model_validate(item) for item in data["connections"]]
 
     def get(self, slug: str) -> Connection:
         """Get the connection `slug`.
@@ -144,7 +151,7 @@ class Connections:
                 f"Connection '{slug}' not found in workspace '{self._workspace}'. "
                 f"Connections: {format_options(slugs)}"
             )
-        return _connection(data)
+        return Connection.model_validate(data)
 
 
 class Client:
@@ -162,7 +169,10 @@ class Client:
         timeout: float = 60,
         http_transport: httpx2.BaseTransport | None = None,
     ) -> None:
-        """Create a client. No request is sent until an operation needs one."""
+        """Create a client.
+
+        No request is sent until an operation needs one.
+        """
         self._transport = Transport(url, token, timeout=timeout, http_transport=http_transport)
         self.url = self._transport.url
         self.workspace = workspace
@@ -184,7 +194,7 @@ class Client:
         data = self._transport.query(WORKSPACE_QUERY, {"workspace": self.workspace})["workspace"]
         if data is None:
             raise workspace_not_found(self._transport, self.workspace)
-        return _workspace(data)
+        return Workspace.model_validate(data)
 
     def get_user(self) -> User:
         """Read the OpenHEXA user the token belongs to.
@@ -195,7 +205,7 @@ class Client:
         data = self._transport.query(ME_QUERY)["me"]["user"]
         if data is None:
             raise AuthenticationError(f"OpenHEXA at {self._transport.host} did not identify a user")
-        return User(id=data["id"], email=data["email"])
+        return User.model_validate(data)
 
     def update_homepage(self, content: str) -> Workspace:
         """Replace the workspace homepage, its description in Markdown.
@@ -217,9 +227,9 @@ class Client:
                 "PERMISSION_DENIED": "only workspace editors and admins may update the homepage",
             },
         )
-        return _workspace(result["workspace"])
+        return Workspace.model_validate(result["workspace"])
 
-    def catalog(self, types: Iterable[str] | None = None) -> Catalog:
+    def get_catalog(self, types: Iterable[str] | None = None) -> Catalog:
         """List the datasets, pipelines, webapps, saved queries and tables of the workspace."""
         return fetch_catalog(self._transport, self.workspace, types)
 
@@ -237,27 +247,3 @@ class Client:
         traceback: TracebackType | None,
     ) -> None:
         self.close()
-
-
-def _workspace(data: dict[str, Any]) -> Workspace:
-    return Workspace(
-        slug=data["slug"],
-        name=data["name"],
-        description=data["description"] or "",
-        configuration=data["configuration"] or {},
-        docker_image=data["dockerImage"] or None,
-        public_files_url=(data.get("publicFiles") or {}).get("url"),
-    )
-
-
-def _connection(data: dict[str, Any]) -> Connection:
-    return Connection(
-        slug=data["slug"],
-        name=data["name"],
-        type=data["type"],
-        description=data["description"] or "",
-        fields=[
-            ConnectionField(code=item["code"], secret=item["secret"], value=item["value"])
-            for item in data["fields"]
-        ],
-    )
