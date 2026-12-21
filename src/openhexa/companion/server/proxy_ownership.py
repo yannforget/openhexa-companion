@@ -56,30 +56,12 @@ class OwnershipVerifier:
         return True
 
     async def _lookup(self, auth: CliSessionAuth, check: OwnershipCheck) -> bool:
+        single = _SINGLE_LOOKUPS.get(check.kind)
+        if single is not None:
+            query, var_name, slug_path = single
+            data = await self._query(auth, query, {var_name: check.identifier})
+            return _slug(data, *slug_path) == auth.workspace
         match check.kind:
-            case "dataset":
-                data = await self._query(auth, _DATASET_OWNER, {"id": check.identifier})
-                return _slug(data, "dataset", "workspace", "slug") == auth.workspace
-            case "dataset_version":
-                data = await self._query(auth, _DATASET_VERSION_OWNER, {"id": check.identifier})
-                return (
-                    _slug(data, "datasetVersion", "dataset", "workspace", "slug") == auth.workspace
-                )
-            case "pipeline":
-                data = await self._query(auth, _PIPELINE_OWNER, {"id": check.identifier})
-                return _slug(data, "pipeline", "workspace", "slug") == auth.workspace
-            case "pipeline_version":
-                data = await self._query(auth, _PIPELINE_VERSION_OWNER, {"id": check.identifier})
-                return (
-                    _slug(data, "pipelineVersion", "pipeline", "workspace", "slug")
-                    == auth.workspace
-                )
-            case "pipeline_run":
-                data = await self._query(auth, _PIPELINE_RUN_OWNER, {"id": check.identifier})
-                return _slug(data, "pipelineRun", "pipeline", "workspace", "slug") == auth.workspace
-            case "saved_query_slug":
-                data = await self._query(auth, _SAVED_QUERY_SLUG_OWNER, {"slug": check.identifier})
-                return _slug(data, "savedQueryBySlug", "workspace", "slug") == auth.workspace
             case "webapp":
                 return await self._webapp_in_workspace(auth, check.identifier)
             case "metadata_target":
@@ -89,7 +71,7 @@ class OwnershipVerifier:
                     auth, check.owner_workspace or "", check.identifier
                 )
             case _:
-                return False
+                raise ValueError(f"Unknown ownership check kind: {check.kind}")
 
     async def _webapp_in_workspace(self, auth: CliSessionAuth, webapp_id: str) -> bool:
         page = 1
@@ -146,25 +128,48 @@ def _slug(data: Any, *keys: str) -> str | None:
     return value if isinstance(value, str) else None
 
 
-_DATASET_OWNER = "query ProxyDatasetOwner($id: ID!) { dataset(id: $id) { workspace { slug } } }"
-_DATASET_VERSION_OWNER = (
-    "query ProxyVersionOwner($id: ID!) "
-    "{ datasetVersion(id: $id) { dataset { workspace { slug } } } }"
-)
-_PIPELINE_OWNER = (
-    "query ProxyPipelineOwner($id: UUID!) { pipeline(id: $id) { workspace { slug } } }"
-)
-_PIPELINE_VERSION_OWNER = (
-    "query ProxyPipelineVersionOwner($id: UUID!) "
-    "{ pipelineVersion(id: $id) { pipeline { workspace { slug } } } }"
-)
-_PIPELINE_RUN_OWNER = (
-    "query ProxyRunOwner($id: UUID!) { pipelineRun(id: $id) { pipeline { workspace { slug } } } }"
-)
-_SAVED_QUERY_SLUG_OWNER = (
-    "query ProxySavedQuerySlugOwner($slug: String!) "
-    "{ savedQueryBySlug(slug: $slug) { workspace { slug } } }"
-)
+# Single-query ownership lookups: `(query, variable_name, slug_path_in_data)`.
+_SINGLE_LOOKUPS: dict[str, tuple[str, str, tuple[str, ...]]] = {
+    "dataset": (
+        "query ProxyDatasetOwner($id: ID!) { dataset(id: $id) { workspace { slug } } }",
+        "id",
+        ("dataset", "workspace", "slug"),
+    ),
+    "dataset_version": (
+        (
+            "query ProxyVersionOwner($id: ID!) "
+            "{ datasetVersion(id: $id) { dataset { workspace { slug } } } }"
+        ),
+        "id",
+        ("datasetVersion", "dataset", "workspace", "slug"),
+    ),
+    "pipeline": (
+        "query ProxyPipelineOwner($id: UUID!) { pipeline(id: $id) { workspace { slug } } }",
+        "id",
+        ("pipeline", "workspace", "slug"),
+    ),
+    "pipeline_version": (
+        (
+            "query ProxyPipelineVersionOwner($id: UUID!) "
+            "{ pipelineVersion(id: $id) { pipeline { workspace { slug } } } }"
+        ),
+        "id",
+        ("pipelineVersion", "pipeline", "workspace", "slug"),
+    ),
+    "pipeline_run": (
+        "query ProxyRunOwner($id: UUID!) { pipelineRun(id: $id) { pipeline { workspace { slug } } } }",
+        "id",
+        ("pipelineRun", "pipeline", "workspace", "slug"),
+    ),
+    "saved_query_slug": (
+        (
+            "query ProxySavedQuerySlugOwner($slug: String!) "
+            "{ savedQueryBySlug(slug: $slug) { workspace { slug } } }"
+        ),
+        "slug",
+        ("savedQueryBySlug", "workspace", "slug"),
+    ),
+}
 _WEBAPPS_PAGE = (
     "query ProxyWebapps($workspace: String!, $page: Int!) "
     "{ webapps(workspaceSlug: $workspace, page: $page, perPage: 100) { totalPages items { id } } }"

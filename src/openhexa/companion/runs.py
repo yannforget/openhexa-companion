@@ -11,7 +11,13 @@ from openhexa.companion.pipelines import (
     find_pipeline,
     version_label,
 )
-from openhexa.companion.transport import InvalidInputError, NotFoundError, Transport, check_uuid
+from openhexa.companion.transport import (
+    InvalidInputError,
+    NotFoundError,
+    Transport,
+    check_uuid,
+    format_options,
+)
 
 # Statuses of a run.
 RunStatus = Literal["queued", "running", "terminating", "success", "failed", "stopped", "skipped"]
@@ -124,9 +130,9 @@ class Run:
     timeout: int | None
     stopped_by: str | None
     logs: str = ""
-    messages: builtins.list[RunMessage] = field(default_factory=list)
-    outputs: builtins.list[RunOutput] = field(default_factory=list)
-    dataset_versions: builtins.list[RunDatasetVersion] = field(default_factory=list)
+    messages: list[RunMessage] = field(default_factory=list)
+    outputs: list[RunOutput] = field(default_factory=list)
+    dataset_versions: list[RunDatasetVersion] = field(default_factory=list)
 
     @property
     def finished(self) -> bool:
@@ -143,7 +149,11 @@ class Runs:
         self._pipelines = pipelines
 
     def list(self, pipeline: str, *, limit: int | None = 20) -> builtins.list[Run]:
-        """List the runs of a pipeline, newest first (without logs/messages/outputs)."""
+        """List the runs of a pipeline, newest first (without logs/messages/outputs).
+
+        Raises:
+            NotFoundError: The workspace has no such pipeline.
+        """
 
         def fetch_page(page: int, per_page: int) -> dict[str, Any]:
             data = find_pipeline(
@@ -182,6 +192,7 @@ class Runs:
 
         Raises:
             InvalidInputError: `parameters` includes codes the version does not declare.
+            NotFoundError: The workspace has no such pipeline.
             PermissionDeniedError: The token may not run the pipeline.
             APIError: OpenHEXA refused to start the run.
         """
@@ -191,8 +202,7 @@ class Runs:
         if unknown:
             raise InvalidInputError(
                 f"Version '{version.label}' of pipeline '{version.pipeline}' has no parameter "
-                f"{', '.join(repr(code) for code in unknown)}. Parameters: "
-                f"{', '.join(repr(code) for code in sorted(declared)) or 'none'}"
+                f"{format_options(unknown)}. Parameters: {format_options(sorted(declared))}"
             )
         pipeline_id = self._pipelines.get(version.pipeline).id
         result = self._transport.mutate(

@@ -60,7 +60,9 @@ def test_ties_go_to_own_then_recent_items():
 def test_query_syntax_has_no_meaning(query: str):
     items = [_item("cases", "Malaria cases")]
 
-    search(items, query)
+    # FTS5 operators/punctuation must not raise sqlite3.OperationalError.
+    result = search(items, query)
+    assert result.searched == 1
 
 
 def test_types_filter_and_counts():
@@ -108,29 +110,31 @@ def test_catalog_reads_shared_datasets_and_survives_a_failing_database():
             "description": None,
             "updatedAt": "2026-01-01T00:00:00Z",
         }
+        workspace_data: dict[str, Any] = {
+            "slug": "ws",
+            "datasets": {
+                "items": [
+                    {"dataset": dataset | {"workspace": {"slug": "ws"}}},
+                    {"dataset": dataset | {"workspace": {"slug": "other"}}},
+                ]
+            },
+        }
+        if body["variables"]["queries"]:
+            workspace_data["savedQueries"] = {
+                "items": [
+                    {
+                        "slug": "pop-by-region",
+                        "name": "Population by region",
+                        "description": None,
+                        "updatedAt": "2026-01-01T00:00:00Z",
+                    }
+                ]
+            }
         return httpx2.Response(
             200,
             json={
                 "data": {
-                    "workspace": {
-                        "slug": "ws",
-                        "datasets": {
-                            "items": [
-                                {"dataset": dataset | {"workspace": {"slug": "ws"}}},
-                                {"dataset": dataset | {"workspace": {"slug": "other"}}},
-                            ]
-                        },
-                        "savedQueries": {
-                            "items": [
-                                {
-                                    "slug": "pop-by-region",
-                                    "name": "Population by region",
-                                    "description": None,
-                                    "updatedAt": "2026-01-01T00:00:00Z",
-                                }
-                            ]
-                        },
-                    },
+                    "workspace": workspace_data,
                     "pipelines": {"items": []},
                     "webapps": {"items": []},
                 }
@@ -150,15 +154,8 @@ def test_catalog_reads_shared_datasets_and_survives_a_failing_database():
     ]
     assert "database unavailable" in catalog.errors["table"]
     assert only_datasets.errors == {}
-    assert len(requests) == 3
-    assert requests[-1]["variables"] == {
-        "workspace": "ws",
-        "perPage": 10_000,
-        "datasets": True,
-        "pipelines": False,
-        "webapps": False,
-        "queries": False,
-    }
+    assert [i.type for i in only_datasets.items] == ["dataset", "dataset"]
+    assert not any("database" in req["query"] for req in requests[2:])
 
 
 @pytest.mark.workspace

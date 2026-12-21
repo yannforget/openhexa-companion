@@ -12,15 +12,15 @@ import time
 import uuid
 from collections import Counter
 from collections.abc import Callable, Iterable
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any
 
 import click
 
-from openhexa.companion import Client, DatasetFile, DatasetVersion, NotFoundError, Workspace
+from openhexa.companion import Client, NotFoundError, Workspace
 from openhexa.companion.cli.common import (
-    LOCAL_WORKSPACE,
     LazyClient,
     check_targets,
     confirm,
@@ -28,8 +28,6 @@ from openhexa.companion.cli.common import (
     format_size,
     json_option,
     local_path,
-    local_versions,
-    local_workspace,
     note,
     parameter_options,
     pass_client,
@@ -41,6 +39,8 @@ from openhexa.companion.cli.common import (
 from openhexa.companion.cli.workspace import connection_json
 from openhexa.companion.pipelines import source_files
 
+# Local copy of parts of the workspace, used by `hexa local run`.
+LOCAL_WORKSPACE = Path(".hexa") / "workspace"
 # Kinds of items stored under `.hexa/workspace/`.
 KINDS = ("files", "datasets", "connections")
 # Default pipeline image when the workspace sets none.
@@ -59,7 +59,7 @@ INTERRUPTED_EXIT_CODE = 130
 
 
 @dataclass(frozen=True)
-class Download:
+class _Download:
     """A file to write in the local copy, with a function returning its content."""
 
     target: Path
@@ -68,12 +68,12 @@ class Download:
 
 
 @dataclass
-class Copy:
+class _Copy:
     """The local copy of an item that `pull` writes, and its JSON."""
 
     item: str
     local_path: Path
-    downloads: list[Download]
+    downloads: list[_Download]
     details: dict[str, Any] = field(default_factory=dict)
     folder: bool = False
 
@@ -87,7 +87,7 @@ class Copy:
 
 
 @dataclass(frozen=True)
-class Engine:
+class _Engine:
     """A container engine command, such as `docker` or `distrobox-host-exec podman`."""
 
     command: list[str]
@@ -96,7 +96,7 @@ class Engine:
 
 
 @dataclass(frozen=True)
-class Mount:
+class _Mount:
     host: Path
     container: str
     writable: bool
@@ -129,10 +129,13 @@ def pull(client: LazyClient, items: tuple[str, ...], force: bool, as_json: bool)
             raise click.UsageError(f"Name the {kind[:-1]} to pull, such as {kind}/SLUG")
     library = client.get()
     copies = [_resolve(library, item) for item in items]
-    _drop_repeated_downloads(copies)
+    seen: set[Path] = set()
+    for copy in copies:
+        copy.downloads = [d for d in copy.downloads if d.target not in seen]
+        seen.update(d.target for d in copy.downloads)
     check_targets((d.target for copy in copies for d in copy.downloads), force=force)
     for copy in copies:
-        local_workspace(_split(copy.item)[0])
+        _local_workspace(_split(copy.item)[0])
         if copy.folder:
             copy.local_path.mkdir(parents=True, exist_ok=True)
         for download in copy.downloads:
@@ -150,18 +153,21 @@ def status(as_json: bool) -> None:
     """Show what the local copy in .hexa/workspace/ holds."""
     files = sorted(_files_in(LOCAL_WORKSPACE / "files"))
     datasets: list[dict[str, Any]] = []
-    folder = LOCAL_WORKSPACE / "datasets"
-    for dataset in sorted(p for p in folder.iterdir() if p.is_dir()) if folder.is_dir() else ():
-        versions = local_versions(dataset)
-        datasets.append(
-            {
-                "dataset": dataset.name,
-                "versions": versions,
-                "used": versions[-1] if versions else None,
-            }
-        )
-    folder = LOCAL_WORKSPACE / "connections"
-    connections = sorted(p.stem for p in folder.glob("*.json")) if folder.is_dir() else []
+    datasets_dir = LOCAL_WORKSPACE / "datasets"
+    if datasets_dir.is_dir():
+        for dataset in sorted(p for p in datasets_dir.iterdir() if p.is_dir()):
+            versions = _local_versions(dataset)
+            datasets.append(
+                {
+                    "dataset": dataset.name,
+                    "versions": versions,
+                    "used": versions[-1] if versions else None,
+                }
+            )
+    connections_dir = LOCAL_WORKSPACE / "connections"
+    connections = (
+        sorted(p.stem for p in connections_dir.glob("*.json")) if connections_dir.is_dir() else []
+    )
     if not (files or datasets or connections):
         note(f"Nothing in {LOCAL_WORKSPACE}: use `hexa local pull` to copy workspace items")
     if as_json:
@@ -192,7 +198,18 @@ def status(as_json: bool) -> None:
 @json_option
 def clean(item: str | None, yes: bool, as_json: bool) -> None:
     """Delete the local copy of ITEM, or the whole local copy by default."""
-    target = _local_item(item) if item else LOCAL_WORKSPACE
+    if item:
+        kind, name = _split(item)
+        if not name:
+            target = LOCAL_WORKSPACE / kind
+        elif kind == "datasets":
+            target = local_path(LOCAL_WORKSPACE / kind, name.replace("@", "/", 1))
+        elif kind == "connections":
+            target = local_path(LOCAL_WORKSPACE / kind, f"{name.removesuffix('.json')}.json")
+        else:
+            target = local_path(LOCAL_WORKSPACE / kind, name)
+    else:
+        target = LOCAL_WORKSPACE
     if not target.exists():
         raise NotFoundError(f"Nothing to delete: {target} does not exist")
     count = len(_files_in(target)) if target.is_dir() else 1
@@ -270,45 +287,94 @@ def run(
     files = source_files(source)
     config = client.config()
     workspace = client.get().get_workspace()
-    engine = find_engine(engine_choice or os.environ.get("HEXA_CONTAINER_ENGINE"))
-    chosen, reason = choose_image(image, workspace)
+    engine = _find_engine(engine_choice or os.environ.get("HEXA_CONTAINER_ENGINE"))
+    chosen, reason = _choose_image(image, workspace)
     note(f"Image: {chosen} ({reason})")
-    present = has_image(engine, chosen)
-    datasets = None if ignore_local_datasets else _existing(LOCAL_WORKSPACE / "datasets")
-    connections = None if ignore_local_connections else _existing(LOCAL_WORKSPACE / "connections")
+
+    try:
+        subprocess.run(
+            [*engine.command, "image", "inspect", chosen],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=ENGINE_TIMEOUT,
+        )
+        present = True
+    except subprocess.CalledProcessError:
+        present = False
+
+    datasets_path = LOCAL_WORKSPACE / "datasets"
+    datasets = None if ignore_local_datasets or not datasets_path.is_dir() else datasets_path
+    connections_path = LOCAL_WORKSPACE / "connections"
+    connections = (
+        None if ignore_local_connections or not connections_path.is_dir() else connections_path
+    )
     if connections:
-        check_connections(connections)
-    note(f"Local: {describe_local(datasets, connections)}")
+        _check_connections(connections)
+
+    local_parts = ["files"]
+    if datasets:
+        for folder in sorted(p for p in datasets.iterdir() if p.is_dir()):
+            versions = _local_versions(folder)
+            local_parts.append(
+                f"dataset {folder.name} ({versions[-1] if versions else 'no version'})"
+            )
+    if connections:
+        local_parts += [f"connection {p.stem}" for p in sorted(connections.glob("*.json"))]
+    note(f"Local: {', '.join(local_parts)}")
     note(
         "Remote writes: allowed"
         if allow_remote_writes
         else "Remote writes: refused (--allow-remote-writes to allow)"
     )
 
+    cache_base = (
+        Path.home() / "Library" / "Caches"
+        if sys.platform == "darwin"
+        else Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    )
     run_id = uuid.uuid4().hex[:12]
-    run_dir = cache_dir() / "runs" / run_id
+    run_dir = cache_base / "openhexa-companion" / "runs" / run_id
     mounts = [
-        Mount(run_dir / "pipeline", "/home/jovyan/pipeline", writable=False),
-        Mount(LOCAL_WORKSPACE.absolute() / "files", "/home/jovyan/workspace", writable=True),
-        Mount(run_dir / "runtime", "/hexa/runtime", writable=False),
-        Mount(run_dir / "run", "/hexa/run", writable=True),
+        _Mount(run_dir / "pipeline", "/home/jovyan/pipeline", writable=False),
+        _Mount(LOCAL_WORKSPACE.absolute() / "files", "/home/jovyan/workspace", writable=True),
+        _Mount(run_dir / "runtime", "/hexa/runtime", writable=False),
+        _Mount(run_dir / "run", "/hexa/run", writable=True),
     ]
     if datasets:
-        mounts.append(Mount(datasets.absolute(), "/hexa/workspace/datasets", writable=True))
+        mounts.append(_Mount(datasets.absolute(), "/hexa/workspace/datasets", writable=True))
     if connections:
-        mounts.append(Mount(connections.absolute(), "/hexa/workspace/connections", writable=False))
+        mounts.append(_Mount(connections.absolute(), "/hexa/workspace/connections", writable=False))
     name = f"hexa-run-{run_id}"
-    command = container_command(engine, chosen, name, mounts)
+    command = _container_command(engine, chosen, name, mounts)
     if dry_run:
         if not present:
-            note(f"The image is not in the {engine_name(engine)} cache: a run would pull it.")
+            engine_label = "Podman" if engine.podman else "Docker"
+            note(f"The image is not in the {engine_label} cache: a run would pull it.")
         click.echo(shlex.join(command))
         return
 
     if not present:
-        pull_image(engine, chosen)
-    local_workspace("files")
-    stage(source, files, run_dir)
+        note(f"Pulling {chosen}: several GB, once. Later runs reuse it.")
+        try:
+            subprocess.run(
+                [*engine.command, "pull", "--platform", "linux/amd64", chosen], check=True
+            )
+        except subprocess.CalledProcessError as err:
+            raise click.ClickException(
+                f"Cannot pull {chosen} (exit code {err.returncode}). Check the image name and "
+                "your connection, or pass a local image with --image."
+            ) from err
+
+    _local_workspace("files")
+    for path in files:
+        target = run_dir / "pipeline" / path.relative_to(source)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, target)
+    (run_dir / "runtime").mkdir()
+    shutil.copy2(RUNTIME, run_dir / "runtime" / "runtime.py")
+    (run_dir / "run").mkdir()
+
     settings = {
         "openhexa_url": config.url,
         "token": config.token,
@@ -320,36 +386,53 @@ def run(
     }
     started = time.monotonic()
     try:
-        code, interrupted = run_container(engine, command, name, settings, quiet_stdout=as_json)
-        summary = read_summary(run_dir / "run" / "summary.json")
+        code, interrupted = _run_container(engine, command, name, settings, quiet_stdout=as_json)
+        summary_path = run_dir / "run" / "summary.json"
+        if summary_path.is_file():
+            run_summary = json.loads(summary_path.read_text(encoding="utf-8"))
+            run_summary.pop("exit_code", None)
+            run_summary.pop("duration_seconds", None)
+            run_summary = {"complete": True, **run_summary}
+        else:
+            run_summary = {"complete": False}
     finally:
         shutil.rmtree(run_dir)
+
     exit_code = INTERRUPTED_EXIT_CODE if interrupted else code
     summary = {
         "exit_code": exit_code,
         "status": "interrupted" if interrupted else "success" if code == 0 else "failed",
         "duration_seconds": round(time.monotonic() - started),
         "image": chosen,
-        **summary,
+        **run_summary,
     }
     if as_json:
-        click.echo(json.dumps(summary, indent=2, ensure_ascii=False))
+        print_json(summary)
     else:
-        print_summary(summary, datasets)
+        _print_summary(summary, datasets)
     if exit_code:
         raise click.exceptions.Exit(exit_code)
 
 
-# Container engine and staging helpers.
-
-
-def find_engine(choice: str | None) -> Engine:
+def _find_engine(choice: str | None) -> _Engine:
     """Find Docker or rootless Podman (>= 4.3) and whether SELinux mount labels are needed."""
     candidates = [shlex.split(choice)] if choice else [[name] for name in ENGINES]
-    for command in candidates:
-        version = _answer([*command, "version"])
-        if version is not None:
-            break
+    version = ""
+    command: list[str] = []
+    for candidate in candidates:
+        try:
+            result = subprocess.run(
+                [*candidate, "version"],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=ENGINE_TIMEOUT,
+            )
+        except (FileNotFoundError, subprocess.CalledProcessError):
+            continue
+        command = candidate
+        version = result.stdout
+        break
     else:
         tried = choice or " and ".join(ENGINES)
         hint = (
@@ -362,50 +445,62 @@ def find_engine(choice: str | None) -> Engine:
             f"No container engine answers: tried {tried}. Install Docker or Podman, and "
             f"check that `{tried.split(' and ')[0]} version` works.{hint}"
         )
+
     if "podman" not in version.lower():
-        options = _answer([*command, "info", "--format", "{{json .SecurityOptions}}"]) or ""
-        return Engine(command, podman=False, selinux="selinux" in options)
+        try:
+            info = subprocess.run(
+                [*command, "info", "--format", "{{json .SecurityOptions}}"],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=ENGINE_TIMEOUT,
+            )
+            options = info.stdout
+        except subprocess.CalledProcessError:
+            options = ""
+        return _Engine(command, podman=False, selinux="selinux" in options)
+
     found = re.search(r"Version:\s*(\d+)\.(\d+)", version)
     if found and (int(found[1]), int(found[2])) < MIN_PODMAN:
         raise click.ClickException(
             f"Podman {found[1]}.{found[2]} is too old: local runs need Podman "
             f"{'.'.join(map(str, MIN_PODMAN))} or later."
         )
-    info = _answer(
+    info = subprocess.run(
         [
             *command,
             "info",
             "--format",
             "{{.Host.Security.Rootless}} {{.Host.Security.SELinuxEnabled}}",
-        ]
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=ENGINE_TIMEOUT,
     )
-    rootless, _, selinux = (info or "").strip().partition(" ")
+    rootless, _, selinux = info.stdout.strip().partition(" ")
     if rootless != "true":
         raise click.ClickException(
             "Podman runs as root: local runs need rootless Podman, so that the files "
             "the pipeline writes belong to you. Run hexa as your own user."
         )
-    return Engine(command, podman=True, selinux=selinux == "true")
+    return _Engine(command, podman=True, selinux=selinux == "true")
 
 
-def engine_name(engine: Engine) -> str:
-    return "Podman" if engine.podman else "Docker"
-
-
-def choose_image(option: str | None, workspace: Workspace) -> tuple[str, str]:
+def _choose_image(option: str | None, workspace: Workspace) -> tuple[str, str]:
     """Return the image to run, fully qualified, and why it was chosen."""
     if option:
-        return qualified(option), "--image"
+        return _qualified(option), "--image"
     if workspace.docker_image:
-        return qualified(workspace.docker_image), "the workspace's image"
+        return _qualified(workspace.docker_image), "the workspace's image"
     reason = (
         "default: the workspace sets none, and hosted runs use the instance's default, "
         "which may differ"
     )
-    return qualified(DEFAULT_IMAGE), reason
+    return _qualified(DEFAULT_IMAGE), reason
 
 
-def qualified(image: str) -> str:
+def _qualified(image: str) -> str:
     """Prefix Docker Hub to an image without registry, since Podman may not guess it."""
     if re.fullmatch(r"(sha256:)?[0-9a-f]{12,64}", image):
         return image
@@ -415,44 +510,22 @@ def qualified(image: str) -> str:
     return f"docker.io/{image}" if rest else f"docker.io/library/{image}"
 
 
-def has_image(engine: Engine, image: str) -> bool:
-    return _answer([*engine.command, "image", "inspect", image]) is not None
-
-
-def pull_image(engine: Engine, image: str) -> None:
-    note(f"Pulling {image}: several GB, once. Later runs reuse it.")
-    try:
-        subprocess.run([*engine.command, "pull", "--platform", "linux/amd64", image], check=True)
-    except subprocess.CalledProcessError as err:
-        raise click.ClickException(
-            f"Cannot pull {image} (exit code {err.returncode}). Check the image name and "
-            "your connection, or pass a local image with --image."
-        ) from err
-
-
-def cache_dir() -> Path:
-    if sys.platform == "darwin":
-        base = Path.home() / "Library" / "Caches"
-    else:
-        base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
-    return base / "openhexa-companion"
-
-
-def describe_local(datasets: Path | None, connections: Path | None) -> str:
-    parts = ["files"]
-    for folder in sorted(p for p in datasets.iterdir() if p.is_dir()) if datasets else ():
-        versions = local_versions(folder)
-        parts.append(f"dataset {folder.name} ({versions[-1] if versions else 'no version'})")
-    if connections:
-        parts += [f"connection {p.stem}" for p in sorted(connections.glob("*.json"))]
-    return ", ".join(parts)
-
-
-def check_connections(folder: Path) -> None:
+def _check_connections(folder: Path) -> None:
     """Refuse connection files the SDK could not use, such as ones without secrets."""
     for path in sorted(folder.glob("*.json")):
-        fields = _connection_fields(path)
-        if fields is None:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as err:
+            raise click.ClickException(
+                f"{path} is not valid JSON: expected the file saved by `hexa local pull "
+                f"connections/{path.stem}`."
+            ) from err
+        fields = data.get("fields") if isinstance(data, dict) else None
+        if (
+            not isinstance(data, dict)
+            or not isinstance(data.get("type"), str)
+            or not isinstance(fields, dict)
+        ):
             raise click.ClickException(
                 f"{path} is not a connection: expected the JSON saved by `hexa local pull "
                 f"connections/{path.stem}`, with `type` and `fields`."
@@ -466,7 +539,7 @@ def check_connections(folder: Path) -> None:
             )
 
 
-def container_command(engine: Engine, image: str, name: str, mounts: list[Mount]) -> list[str]:
+def _container_command(engine: _Engine, image: str, name: str, mounts: list[_Mount]) -> list[str]:
     """Build the engine command starting the run; the token is never part of it."""
     command = [
         *engine.command,
@@ -492,19 +565,8 @@ def container_command(engine: Engine, image: str, name: str, mounts: list[Mount]
     return [*command, image, "/hexa/runtime/runtime.py"]
 
 
-def stage(source: Path, files: list[Path], run_dir: Path) -> None:
-    """Copy pipeline source files and the standalone `runtime.py` script into `run_dir`."""
-    for path in files:
-        target = run_dir / "pipeline" / path.relative_to(source)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(path, target)
-    (run_dir / "runtime").mkdir()
-    shutil.copy2(RUNTIME, run_dir / "runtime" / "runtime.py")
-    (run_dir / "run").mkdir()
-
-
-def run_container(
-    engine: Engine,
+def _run_container(
+    engine: _Engine,
     command: list[str],
     name: str,
     settings: dict[str, Any],
@@ -535,35 +597,33 @@ def run_container(
         return _wait(process, reader), False
     except KeyboardInterrupt:
         note("Interrupting the run...")
-        subprocess.run(
-            [*engine.command, "kill", "--signal=INT", name],
-            capture_output=True,
-            check=False,
-            timeout=ENGINE_TIMEOUT,
-        )
+        try:
+            subprocess.run(
+                [*engine.command, "kill", "--signal=INT", name],
+                capture_output=True,
+                check=True,
+                timeout=ENGINE_TIMEOUT,
+            )
+        except subprocess.CalledProcessError:
+            # The container may already have exited before the signal arrived.
+            pass
         try:
             return _wait(process, reader, timeout=INTERRUPT_GRACE), True
         except subprocess.TimeoutExpired:
             note("The pipeline did not stop: stopping its container.")
-            subprocess.run(
-                [*engine.command, "stop", "-t", "5", name],
-                capture_output=True,
-                check=False,
-                timeout=ENGINE_TIMEOUT,
-            )
+            try:
+                subprocess.run(
+                    [*engine.command, "stop", "-t", "5", name],
+                    capture_output=True,
+                    check=True,
+                    timeout=ENGINE_TIMEOUT,
+                )
+            except subprocess.CalledProcessError:
+                pass
             return _wait(process, reader), True
 
 
-def read_summary(path: Path) -> dict[str, Any]:
-    if not path.is_file():
-        return {"complete": False}
-    summary = json.loads(path.read_text(encoding="utf-8"))
-    summary.pop("exit_code", None)
-    summary.pop("duration_seconds", None)
-    return {"complete": True, **summary}
-
-
-def print_summary(summary: dict[str, Any], datasets: Path | None) -> None:
+def _print_summary(summary: dict[str, Any], datasets: Path | None) -> None:
     status, duration = summary["status"], summary["duration_seconds"]
     if status == "success":
         note(f"Run succeeded in {duration} s.")
@@ -590,7 +650,26 @@ def print_summary(summary: dict[str, Any], datasets: Path | None) -> None:
         note("  Refused remote writes: " + ", ".join(summary["refused"]))
 
 
-# Private helpers for `pull` / `clean` / `run`.
+def _local_workspace(kind: str) -> Path:
+    """Create `.hexa/workspace/<kind>` and write `.hexa/workspace/.gitignore` if absent."""
+    folder = LOCAL_WORKSPACE / kind
+    folder.mkdir(parents=True, exist_ok=True)
+    ignore = LOCAL_WORKSPACE / ".gitignore"
+    if not ignore.exists():
+        ignore.write_text(
+            "# Local copy of the workspace, for `hexa local run`.\n*\n", encoding="utf-8"
+        )
+    return folder
+
+
+def _local_versions(dataset: Path) -> list[str]:
+    """The versions in the local copy of a dataset, natural-sorted with the latest last."""
+    return sorted(
+        (p.name for p in dataset.iterdir() if p.is_dir()),
+        key=lambda name: [
+            (0, int(p)) if p.isdigit() else (1, p.lower()) for p in re.split(r"(\d+)", name)
+        ],
+    )
 
 
 def _split(item: str) -> tuple[str, str]:
@@ -603,15 +682,7 @@ def _split(item: str) -> tuple[str, str]:
     return kind, name
 
 
-def _drop_repeated_downloads(copies: list[Copy]) -> None:
-    seen: set[Path] = set()
-    for copy in copies:
-        downloads = [d for d in copy.downloads if d.target not in seen]
-        seen.update(d.target for d in downloads)
-        copy.downloads = downloads
-
-
-def _resolve(library: Client, item: str) -> Copy:
+def _resolve(library: Client, item: str) -> _Copy:
     kind, name = _split(item)
     if kind == "files":
         return _resolve_files(library, item, name)
@@ -620,7 +691,7 @@ def _resolve(library: Client, item: str) -> Copy:
     return _resolve_connection(library, item, name)
 
 
-def _resolve_files(library: Client, item: str, path: str) -> Copy:
+def _resolve_files(library: Client, item: str, path: str) -> _Copy:
     root = LOCAL_WORKSPACE / "files"
     found = library.files.get(path) if path else None
     if found is None or found.is_directory:
@@ -628,65 +699,45 @@ def _resolve_files(library: Client, item: str, path: str) -> Copy:
     else:
         listed = [found]
     downloads = [
-        Download(local_path(root, f.path), f.size, _file_reader(library, f.path)) for f in listed
+        _Download(local_path(root, f.path), f.size, _stream_reader(library.files.read, f.path))
+        for f in listed
     ]
     target = local_path(root, found.path) if found else root
-    return Copy(item, target, downloads, folder=found is None or found.is_directory)
+    return _Copy(item, target, downloads, folder=found is None or found.is_directory)
 
 
-def _file_reader(library: Client, path: str) -> Callable[[], Iterable[bytes]]:
-    def read() -> Iterable[bytes]:
-        with library.files.read(path) as stream:
-            yield from stream
-
-    return read
-
-
-def _resolve_dataset(library: Client, item: str, name: str) -> Copy:
+def _resolve_dataset(library: Client, item: str, name: str) -> _Copy:
     dataset, at, version_name = name.partition("@")
     if at and not version_name:
         raise click.UsageError(f"Invalid item '{item}': give a version after @")
     version = library.datasets.version(dataset, version_name or None)
-    _check_slug(library, version)
+    if version.workspace != library.workspace:
+        reference = f"{version.workspace}/{version.dataset}"
+        try:
+            resolved = library.datasets.get(version.dataset)
+        except NotFoundError:
+            resolved = None
+        if resolved is None or resolved.workspace != version.workspace:
+            raise click.ClickException(
+                f"In workspace {library.workspace}, the slug {version.dataset} does not name "
+                f"the shared dataset {reference}, so `hexa local run` could not use a local "
+                f"copy of it. Use `hexa datasets download {reference}` to save it elsewhere."
+            )
     if "/" in version.name or version.name in (".", ".."):
         raise click.ClickException(
             f"Version '{version.name}' cannot be a folder name, so it cannot be copied"
         )
     folder = local_path(LOCAL_WORKSPACE / "datasets", f"{version.dataset}/{version.name}")
     downloads = [
-        Download(local_path(folder, f.path), f.size, _dataset_file_reader(library, f))
+        _Download(local_path(folder, f.path), f.size, _stream_reader(library.datasets.read, f))
         for f in library.datasets.files(version)
     ]
-    return Copy(
+    return _Copy(
         item, folder, downloads, {"dataset": version.dataset, "version": version.name}, folder=True
     )
 
 
-def _dataset_file_reader(library: Client, file: DatasetFile) -> Callable[[], Iterable[bytes]]:
-    def read() -> Iterable[bytes]:
-        with library.datasets.read(file) as stream:
-            yield from stream
-
-    return read
-
-
-def _check_slug(library: Client, version: DatasetVersion) -> None:
-    if version.workspace == library.workspace:
-        return
-    reference = f"{version.workspace}/{version.dataset}"
-    try:
-        resolved = library.datasets.get(version.dataset)
-    except NotFoundError:
-        resolved = None
-    if resolved is None or resolved.workspace != version.workspace:
-        raise click.ClickException(
-            f"In workspace {library.workspace}, the slug {version.dataset} does not name "
-            f"the shared dataset {reference}, so `hexa local run` could not use a local "
-            f"copy of it. Use `hexa datasets download {reference}` to save it elsewhere."
-        )
-
-
-def _resolve_connection(library: Client, item: str, slug: str) -> Copy:
+def _resolve_connection(library: Client, item: str, slug: str) -> _Copy:
     connection = library.connections.get(slug)
     missing = [
         code for code, value in connection.values(include_secrets=True).items() if value is None
@@ -698,50 +749,24 @@ def _resolve_connection(library: Client, item: str, slug: str) -> Copy:
         )
     content = json.dumps(connection_json(connection, show_secrets=True), indent=2) + "\n"
     target = local_path(LOCAL_WORKSPACE / "connections", f"{connection.slug}.json")
-    download = Download(target, len(content.encode()), lambda: [content.encode()])
-    return Copy(item, target, [download], {"connection": connection.slug, "type": connection.type})
+    download = _Download(target, len(content.encode()), lambda: [content.encode()])
+    return _Copy(item, target, [download], {"connection": connection.slug, "type": connection.type})
+
+
+def _stream_reader[T](
+    opener: Callable[[T], AbstractContextManager[Iterable[bytes]]], arg: T
+) -> Callable[[], Iterable[bytes]]:
+    def read() -> Iterable[bytes]:
+        with opener(arg) as stream:
+            yield from stream
+
+    return read
 
 
 def _files_in(folder: Path) -> list[tuple[Path, int]]:
     if not folder.is_dir():
         return []
     return [(p, p.stat().st_size) for p in folder.rglob("*") if p.is_file()]
-
-
-def _local_item(item: str) -> Path:
-    kind, name = _split(item)
-    if not name:
-        return LOCAL_WORKSPACE / kind
-    if kind == "datasets":
-        return local_path(LOCAL_WORKSPACE / kind, name.replace("@", "/", 1))
-    if kind == "connections":
-        return local_path(LOCAL_WORKSPACE / kind, f"{name.removesuffix('.json')}.json")
-    return local_path(LOCAL_WORKSPACE / kind, name)
-
-
-def _existing(folder: Path) -> Path | None:
-    return folder if folder.is_dir() else None
-
-
-def _answer(command: list[str]) -> str | None:
-    try:
-        result = subprocess.run(
-            command, capture_output=True, text=True, check=True, timeout=ENGINE_TIMEOUT
-        )
-    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
-        return None
-    return result.stdout
-
-
-def _connection_fields(path: Path) -> dict[str, Any] | None:
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(data, dict) or not isinstance(data.get("type"), str):
-        return None
-    fields = data.get("fields")
-    return fields if isinstance(fields, dict) else None
 
 
 def _copy(source: IO[str] | None, to_stderr: bool) -> None:

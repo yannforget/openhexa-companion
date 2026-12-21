@@ -12,21 +12,17 @@ from openhexa.companion.cli.common import LazyClient
 ENV_FILE = Path(__file__).parent.parent / ".env"
 
 
-def _read_env() -> dict[str, str]:
+@pytest.fixture(scope="session")
+def demo_env() -> dict[str, str]:
+    """The demo workspace credentials in `.env`: OPENHEXA_URL, _WORKSPACE and _TOKEN."""
+    if not ENV_FILE.exists():
+        pytest.skip(".env with demo workspace credentials is missing")
     env = {}
     for line in ENV_FILE.read_text().splitlines():
         key, sep, value = line.partition("=")
         if sep and not key.strip().startswith("#"):
             env[key.strip()] = value.strip().strip("\"'")
     return env
-
-
-@pytest.fixture(scope="session")
-def demo_env() -> dict[str, str]:
-    """The demo workspace credentials in `.env`: OPENHEXA_URL, _WORKSPACE and _TOKEN."""
-    if not ENV_FILE.exists():
-        pytest.skip(".env with demo workspace credentials is missing")
-    return _read_env()
 
 
 @pytest.fixture(scope="session")
@@ -57,12 +53,13 @@ Handler = Callable[[dict[str, Any]], dict[str, Any] | httpx2.Response]
 
 
 @pytest.fixture
-def fake_openhexa(monkeypatch: pytest.MonkeyPatch) -> Callable[[Handler], list[str]]:
+def fake_openhexa(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[Handler], list[str]]]:
     """Make the CLI talk to a fake OpenHEXA; return the queries it receives.
 
     Requests to signed storage URLs reach the handler as `{"url": URL}`.
     """
     monkeypatch.delenv("HEXA_JSON", raising=False)
+    created: list[Client] = []
 
     def install(handler: Handler) -> list[str]:
         queries: list[str] = []
@@ -81,7 +78,12 @@ def fake_openhexa(monkeypatch: pytest.MonkeyPatch) -> Callable[[Handler], list[s
 
         transport = httpx2.MockTransport(respond)
         client = Client("https://openhexa.test", "ws", "token", http_transport=transport)
+        created.append(client)
         monkeypatch.setattr(LazyClient, "get", lambda _self: client)
         return queries
 
-    return install
+    try:
+        yield install
+    finally:
+        for client in created:
+            client.close()

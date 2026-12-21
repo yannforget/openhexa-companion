@@ -108,7 +108,7 @@ def test_deploy_and_run(client: Client, tmp_path: Path):
     finally:
         client.pipelines.delete(first.pipeline)
 
-    with pytest.raises(NotFoundError):
+    with pytest.raises(NotFoundError, match=first.pipeline):
         client.pipelines.get(first.pipeline)
 
 
@@ -116,7 +116,7 @@ def test_deploy_and_run(client: Client, tmp_path: Path):
 def test_unknown_parameter_is_refused(client: Client):
     version = client.pipelines.version(DEMO_PIPELINE)
 
-    with pytest.raises(ValueError, match="'mode'"):
+    with pytest.raises(InvalidInputError, match="'mode'"):
         client.runs.start(version, {"no_such_parameter": 1})
 
 

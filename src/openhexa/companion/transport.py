@@ -157,6 +157,8 @@ class Transport:
         if response.status_code == 403 or any(
             code in {"FORBIDDEN", "PERMISSION_DENIED"} for code in codes
         ):
+            # OpenHEXA returns 403 without GraphQL errors for invalid/expired tokens,
+            # while permission denials (or proxy policy blocks) include GraphQL errors.
             if not errors:
                 raise self._authentication_error()
             messages = "; ".join(error.get("message", "permission denied") for error in errors)
@@ -248,10 +250,7 @@ class Transport:
             InvalidInputError: `offset` is negative or `length` is not positive.
             APIError: Storage failed or did not honour the byte range.
         """
-        if offset < 0 or (length is not None and length < 1):
-            raise InvalidInputError(
-                f"Invalid byte range for {what}: offset must be at least 0 and length at least 1"
-            )
+        validate_range(offset, length, what=what)
         headers = {}
         if offset or length is not None:
             end = "" if length is None else offset + length - 1
@@ -331,13 +330,24 @@ def guess_content_type(path: str) -> str:
     return content_type or "application/octet-stream"
 
 
+def validate_range(offset: int, length: int | None, *, what: str) -> None:
+    """Validate byte-range bounds before sending any request."""
+    if offset < 0 or (length is not None and length < 1):
+        raise InvalidInputError(
+            f"Invalid byte range for {what}: offset must be at least 0 and length at least 1"
+        )
+
+
 def walk_files(
     root: Path,
     *,
     exclude: Collection[str] = (),
     exclude_top: Collection[str] = (),
 ) -> list[Path]:
-    """List sorted non-hidden files under `root`, skipping `exclude` and top-level `exclude_top`."""
+    """List sorted non-hidden files under `root`.
+
+    Skips any path segment in `exclude` and any top-level directory in `exclude_top`.
+    """
     excluded = set(exclude)
     excluded_top = set(exclude_top)
     result: list[Path] = []

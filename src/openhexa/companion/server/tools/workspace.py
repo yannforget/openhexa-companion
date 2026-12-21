@@ -11,7 +11,6 @@ from openhexa.companion import (
     Catalog,
     Client,
     ItemType,
-    SearchHit,
     SearchResult,
     Workspace,
     WorkspaceFile,
@@ -187,14 +186,34 @@ def register(server: MCPServer, access: Access) -> None:
             return catalog, search(catalog.items, query, types, limit)
 
         catalog, result = await access.run(workspace, run)
+        total = sum(result.matches.values())
+        cut_note = None
+        if total > len(result.hits):
+            counts = ", ".join(
+                f"{count} {kind}s" for kind, count in result.matches.items() if count
+            )
+            cut_note = (
+                f"Showing {len(result.hits)} of {total} matches ({counts}). A narrower query, "
+                "types or a higher limit returns more."
+            )
         return SearchResults(
             workspace=workspace,
-            hits=[_hit(hit) for hit in result.hits],
+            hits=[
+                Hit(
+                    type=hit.item.type,
+                    reference=hit.item.reference,
+                    name=hit.item.name,
+                    owner_workspace=hit.item.workspace if hit.item.shared else None,
+                    extract=hit.extract,
+                    updated_at=hit.item.updated_at,
+                )
+                for hit in result.hits
+            ],
             matches=result.matches,
             searched=result.searched,
             note=join_notes(
                 *(f"Could not search {kind}s: {error}." for kind, error in catalog.errors.items()),
-                _cut_note(result),
+                cut_note,
             ),
         )
 
@@ -312,26 +331,3 @@ def _decode_text(raw: bytes, *, path: str, truncated: bool) -> str:
             f"'{path}' is not valid UTF-8 text. Use `hexa files download` in a shell sandbox "
             "to inspect binary or non-UTF-8 files."
         ) from None
-
-
-def _hit(hit: SearchHit) -> Hit:
-    item = hit.item
-    return Hit(
-        type=item.type,
-        reference=item.reference,
-        name=item.name,
-        owner_workspace=item.workspace if item.shared else None,
-        extract=hit.extract,
-        updated_at=item.updated_at,
-    )
-
-
-def _cut_note(result: SearchResult) -> str | None:
-    total = sum(result.matches.values())
-    if total <= len(result.hits):
-        return None
-    counts = ", ".join(f"{count} {kind}s" for kind, count in result.matches.items() if count)
-    return (
-        f"Showing {len(result.hits)} of {total} matches ({counts}). A narrower query, "
-        "types or a higher limit returns more."
-    )

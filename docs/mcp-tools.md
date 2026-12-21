@@ -8,7 +8,7 @@ access works.
 
 - [Workspaces](#workspaces)
 - [Files](#files)
-- [CLI sessions](#cli sessions)
+- [CLI sessions](#cli-sessions)
 - [Datasets](#datasets)
 - [Database](#database)
 - [Pipelines](#pipelines)

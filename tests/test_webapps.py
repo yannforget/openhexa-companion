@@ -42,5 +42,5 @@ def test_create_publish_and_delete(client: Client, tmp_path: Path):
     finally:
         client.webapps.delete(slug)
 
-    with pytest.raises(NotFoundError):
+    with pytest.raises(NotFoundError, match=slug):
         client.webapps.get(slug)

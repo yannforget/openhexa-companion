@@ -3,7 +3,6 @@
 import dataclasses
 import json
 import os
-import re
 import sys
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
@@ -29,8 +28,6 @@ JSON_ENVVAR = "HEXA_JSON"
 # Keys in `click.Context.meta` tracking `--json` and raw CLI args for error formatting.
 JSON_META_KEY = "hexa.json"
 _ARGS_META_KEY = "hexa.args"
-# Local copy of parts of the workspace, used by `hexa local run`.
-LOCAL_WORKSPACE = Path(".hexa") / "workspace"
 
 ERROR_EXIT_CODE = 1
 USAGE_EXIT_CODE = 2
@@ -125,9 +122,6 @@ class Group(click.Group):
             _fail(ctx, "Error", err.format_message(), err.exit_code, err)
 
 
-# Shared Click options.
-
-
 def _record_json(ctx: click.Context, _param: click.Parameter, value: bool) -> bool:
     ctx.meta[JSON_META_KEY] = value
     return value
@@ -144,6 +138,12 @@ json_option = click.option(
 
 yes_option = click.option("-y", "--yes", is_flag=True, help="Do not ask for confirmation.")
 force_option = click.option("--force", is_flag=True, help="Replace local files that already exist.")
+source_argument = click.argument(
+    "source_dir",
+    metavar="[SOURCE]",
+    type=click.Path(exists=True, file_okay=False, path_type=Path),
+    default=".",
+)
 
 
 def limit_option(what: str, default: int | None = None) -> Any:
@@ -208,9 +208,6 @@ def confirm(action: str, *, yes: bool) -> None:
     click.confirm(f"{action}? This cannot be undone.", abort=True, err=True)
 
 
-# Output formatting helpers.
-
-
 def fetch_limit(limit: int | None) -> int | None:
     """Number of items to fetch so `cut` can tell whether more exist."""
     return None if limit is None else limit + 1
@@ -236,26 +233,6 @@ def note(message: str) -> None:
 def print_json(value: Any) -> None:
     """Print dataclasses, lists of them and plain values as indented JSON."""
     click.echo(json.dumps(value, default=_to_json, indent=2, ensure_ascii=False))
-
-
-def emit(
-    value: Any,
-    *,
-    as_json: bool,
-    rows: Sequence[Sequence[Any]] | None = None,
-    headers: Sequence[str] | None = None,
-) -> bool:
-    """Print `value` as JSON when `as_json` is set, or as a table when `rows`/`headers` are given.
-
-    Returns `True` when output has already been printed so callers can return early.
-    """
-    if as_json:
-        print_json(value)
-        return True
-    if rows is not None and headers is not None:
-        print_table(rows, headers)
-        return True
-    return False
 
 
 def print_bytes(chunks: Iterable[bytes]) -> None:
@@ -299,31 +276,6 @@ def format_size(size: int) -> str:
 
 def format_time(value: datetime) -> str:
     return value.strftime("%Y-%m-%d %H:%M")
-
-
-# Local file transfer & `.hexa/workspace/` helpers.
-
-
-def local_workspace(kind: str) -> Path:
-    """Create `.hexa/workspace/<kind>` and write `.hexa/workspace/.gitignore` if absent."""
-    folder = LOCAL_WORKSPACE / kind
-    folder.mkdir(parents=True, exist_ok=True)
-    ignore = LOCAL_WORKSPACE / ".gitignore"
-    if not ignore.exists():
-        ignore.write_text(
-            "# Local copy of the workspace, for `hexa local run`.\n*\n", encoding="utf-8"
-        )
-    return folder
-
-
-def version_order(name: str) -> list[Any]:
-    """Natural sort key for local dataset versions so `v2` comes before `v10`."""
-    return [(0, int(p)) if p.isdigit() else (1, p.lower()) for p in re.split(r"(\d+)", name)]
-
-
-def local_versions(dataset: Path) -> list[str]:
-    """The versions in the local copy of a dataset, the latest last."""
-    return sorted((p.name for p in dataset.iterdir() if p.is_dir()), key=version_order)
 
 
 def local_path(output: Path, path: str) -> Path:

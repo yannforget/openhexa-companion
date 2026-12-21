@@ -40,17 +40,27 @@ query Catalog(
   workspace(slug: $workspace) {
     slug
     datasets(perPage: $perPage) @include(if: $datasets) {
-      items { dataset { id slug name description updatedAt workspace { slug } } }
+      items { dataset { slug name description updatedAt workspace { slug } } }
     }
     savedQueries(perPage: $perPage) @include(if: $queries) {
       items { slug name description updatedAt }
     }
   }
   pipelines(workspaceSlug: $workspace, perPage: $perPage) @include(if: $pipelines) {
-    items { id code name description tags { name } updatedAt }
+    items { code name description tags { name } updatedAt }
   }
   webapps(workspaceSlug: $workspace, perPage: $perPage) @include(if: $webapps) {
-    items { id slug name description }
+    items { slug name description }
+  }
+}
+"""
+
+TABLES_QUERY = """
+query CatalogTables($workspace: String!, $perPage: Int!) {
+  workspace(slug: $workspace) {
+    database {
+      tables(perPage: $perPage, withColumns: false, withCounts: false) { items { name } }
+    }
   }
 }
 """
@@ -68,30 +78,6 @@ RANK = """
 select rowid, bm25(items, 3, 3, 2, 1), snippet(items, 3, ?, ?, '…', 16)
 from items where items match ?
 """
-
-TABLES_QUERY = """
-query CatalogTables($workspace: String!, $perPage: Int!) {
-  workspace(slug: $workspace) {
-    database {
-      tables(perPage: $perPage, withColumns: false, withCounts: false) { items { name } }
-    }
-  }
-}
-"""
-
-
-def _check_fts5() -> None:
-    try:
-        with closing(sqlite3.connect(":memory:")) as connection:
-            connection.execute("create virtual table probe using fts5(text)")
-    except sqlite3.OperationalError as err:
-        raise ImportError(
-            f"Search needs SQLite with the FTS5 extension, which this Python's SQLite "
-            f"{sqlite3.sqlite_version} lacks: {err}"
-        ) from err
-
-
-_check_fts5()
 
 
 @dataclass(frozen=True)
@@ -166,23 +152,6 @@ class SearchResult:
     searched: int
 
 
-def check_types(types: Iterable[str] | None) -> tuple[ItemType, ...]:
-    """Return the requested types, or every type for `None`.
-
-    Raises:
-        InvalidInputError: A type is unknown.
-    """
-    if types is None:
-        return ITEM_TYPES
-    requested = set(types)
-    unknown = sorted(requested.difference(ITEM_TYPES))
-    if unknown:
-        raise InvalidInputError(
-            f"Unknown item types {format_options(unknown)}. Types: {format_options(ITEM_TYPES)}"
-        )
-    return tuple(t for t in ITEM_TYPES if t in requested)
-
-
 def fetch_catalog(
     transport: Transport, workspace: str, types: Iterable[str] | None = None
 ) -> Catalog:
@@ -195,7 +164,7 @@ def fetch_catalog(
         InvalidInputError: A type is unknown.
         NotFoundError: The workspace does not exist or the token cannot access it.
     """
-    wanted = check_types(types)
+    wanted = _check_types(types)
     variables: dict[str, Any] = {"workspace": workspace, "perPage": CATALOG_PAGE_SIZE}
     with ThreadPoolExecutor(max_workers=2) as executor:
         tables = (
@@ -245,7 +214,7 @@ def search(
     """
     if limit < 1:
         raise InvalidInputError(f"Invalid limit {limit}: expected at least 1")
-    wanted = check_types(types)
+    wanted = _check_types(types)
     candidates = [item for item in items if item.type in wanted]
     words = _words(query)
     if words:
@@ -285,7 +254,11 @@ def _rank(items: Sequence[CatalogItem], words: list[str]) -> list[SearchHit]:
             item.shared,
             *_recency(item),
         )
-        extract = _extract(snippet) if MATCH_START in snippet else None
+        extract = (
+            " ".join(snippet.split()).replace(MATCH_START, "**").replace(MATCH_END, "**")
+            if MATCH_START in snippet
+            else None
+        )
         scored.append((key, SearchHit(item, extract)))
     scored.sort(key=lambda pair: pair[0])
     return [hit for _, hit in scored]
@@ -327,9 +300,17 @@ def _has_phrase(item: CatalogItem, words: list[str]) -> bool:
     return False
 
 
-def _extract(snippet: str) -> str:
-    text = " ".join(snippet.split())
-    return text.replace(MATCH_START, "**").replace(MATCH_END, "**")
+def _check_types(types: Iterable[str] | None) -> tuple[ItemType, ...]:
+    """Return the requested types, or every type for `None`."""
+    if types is None:
+        return ITEM_TYPES
+    requested = set(types)
+    unknown = sorted(requested.difference(ITEM_TYPES))
+    if unknown:
+        raise InvalidInputError(
+            f"Unknown item types {format_options(unknown)}. Types: {format_options(ITEM_TYPES)}"
+        )
+    return tuple(t for t in ITEM_TYPES if t in requested)
 
 
 def _items(data: dict[str, Any], workspace: str) -> list[CatalogItem]:
@@ -410,3 +391,17 @@ def _tables(data: dict[str, Any] | None, workspace: str) -> list[CatalogItem]:
 
 def _datetime(value: str | None) -> datetime | None:
     return datetime.fromisoformat(value) if value else None
+
+
+def _check_fts5() -> None:
+    try:
+        with closing(sqlite3.connect(":memory:")) as connection:
+            connection.execute("create virtual table probe using fts5(text)")
+    except sqlite3.OperationalError as err:
+        raise ImportError(
+            f"Search needs SQLite with the FTS5 extension, which this Python's SQLite "
+            f"{sqlite3.sqlite_version} lacks: {err}"
+        ) from err
+
+
+_check_fts5()

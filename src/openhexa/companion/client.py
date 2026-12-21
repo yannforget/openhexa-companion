@@ -105,7 +105,7 @@ class Connection:
     name: str
     type: str
     description: str
-    fields: builtins.list[ConnectionField]
+    fields: list[ConnectionField]
 
     def values(self, *, include_secrets: bool = False) -> dict[str, str | None]:
         """Return field values by code, including secrets only when requested."""
@@ -202,6 +202,7 @@ class Client:
 
         Raises:
             InvalidInputError: `content` is empty, which OpenHEXA would ignore.
+            NotFoundError: The workspace does not exist or the token cannot access it.
             PermissionDeniedError: The token may not update the workspace.
         """
         if not content.strip():

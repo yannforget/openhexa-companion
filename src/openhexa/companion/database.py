@@ -148,15 +148,15 @@ class DatabaseTable:
 
     name: str
     rows: int | None
-    columns: builtins.list[TableColumn] | None = None
+    columns: list[TableColumn] | None = None
 
 
 @dataclass(frozen=True)
 class QueryResult:
     """The result of a SQL query."""
 
-    columns: builtins.list[str]
-    rows: builtins.list[builtins.list[Any]]
+    columns: list[str]
+    rows: list[list[Any]]
     truncated: bool
     duration_ms: int | None
 
@@ -187,7 +187,7 @@ class Database:
         self._transport = transport
         self._workspace = workspace
 
-    def tables(self, *, limit: int | None = None) -> builtins.list[DatabaseTable]:
+    def tables(self, *, limit: int | None = None) -> list[DatabaseTable]:
         """List the tables of the workspace database."""
 
         def fetch_page(page: int, per_page: int) -> dict[str, Any]:
@@ -223,13 +223,15 @@ class Database:
 
         Raises:
             InvalidInputError: `max_rows` is below 1, the query failed, or column names duplicate.
+            NotFoundError: The workspace does not exist or the token cannot access it.
             PermissionDeniedError: The token may not query the database.
+            APIError: OpenHEXA returned an unexpected query error.
         """
         if max_rows < 1:
             raise InvalidInputError(f"Invalid max_rows {max_rows}: expected at least 1")
         variables = {"workspace": self._workspace, "sql": sql, "maxRows": max_rows}
         result = self._database(EXECUTE_QUERY, variables)["executeSQL"]
-        codes: builtins.list[str] = result["errors"]
+        codes: list[str] = result["errors"]
         if not result["success"]:
             explanations = "; ".join(QUERY_ERRORS.get(code, code) for code in codes)
             message = f"Could not query the database of workspace '{self._workspace}': "
@@ -241,7 +243,7 @@ class Database:
             if codes and all(code in QUERY_ERRORS for code in codes):
                 raise InvalidInputError(message, codes)
             raise APIError(message, codes)
-        columns: builtins.list[str] = result["columns"] or []
+        columns: list[str] = result["columns"] or []
         duplicates = [name for name, count in Counter(columns).items() if count > 1]
         if duplicates:
             # Rows arrive as objects keyed by column name, so duplicates lose values.
@@ -310,7 +312,10 @@ class SavedQueries:
                 raise workspace_not_found(self._transport, self._workspace)
             return data["savedQueries"]
 
-        return [_saved_query_summary(item) for item in self._transport.paginate(fetch_page, limit)]
+        return [
+            SavedQuerySummary(**_saved_query_fields(item))
+            for item in self._transport.paginate(fetch_page, limit)
+        ]
 
     def get(self, slug: str) -> SavedQuery:
         """Get the saved query `slug`, with its SQL.
@@ -334,6 +339,7 @@ class SavedQueries:
         """Save a SQL query in the workspace. OpenHEXA does not validate the SQL.
 
         Raises:
+            NotFoundError: The workspace does not exist or the token cannot access it.
             PermissionDeniedError: The token may not create saved queries.
             APIError: OpenHEXA could not record the query's history; retrying is safe.
         """
@@ -356,10 +362,6 @@ class SavedQueries:
             },
         )
         return _saved_query(result["savedQuery"])
-
-
-def _saved_query_summary(data: dict[str, Any]) -> SavedQuerySummary:
-    return SavedQuerySummary(**_saved_query_fields(data))
 
 
 def _saved_query(data: dict[str, Any]) -> SavedQuery:

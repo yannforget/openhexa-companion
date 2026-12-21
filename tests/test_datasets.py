@@ -113,19 +113,17 @@ def test_file_urls_of_missing_path_lists_the_files():
     client = _mock_client(_url_answer)
     version = client.datasets.version("pop")
 
-    with pytest.raises(NotFoundError) as error:
+    with pytest.raises(NotFoundError, match=r"no file 'data/2025\.parquet'.*data/2024\.parquet"):
         client.datasets.file_urls(version, ["README.md", "data/2025.parquet"])
-    assert "no file 'data/2025.parquet'" in str(error.value)
-    assert "data/2024.parquet" in str(error.value)
 
 
 def test_file_urls_need_download_permission():
     client = _mock_client(lambda body: _url_answer(body, signed=False))
     version = client.datasets.version("pop")
 
-    with pytest.raises(PermissionDeniedError):
+    with pytest.raises(PermissionDeniedError, match="download"):
         client.datasets.file_urls(version)
-    with pytest.raises(PermissionDeniedError):
+    with pytest.raises(PermissionDeniedError, match="download"):
         client.datasets.file_urls(version, ["README.md"])
 
 
@@ -194,7 +192,7 @@ def test_find_shared_dataset_and_version_again(client: Client):
 
     found = client.datasets.version(dataset.reference, version_id=latest.id)
     assert found == latest
-    with pytest.raises(NotFoundError):
+    with pytest.raises(NotFoundError, match=SHARED_DATASET):
         client.datasets.get(f"{client.workspace}/{SHARED_DATASET}")
 
 
@@ -236,5 +234,5 @@ def test_publish_dataset(client: Client, tmp_path: Path):
     finally:
         client.datasets.delete(dataset.slug)
 
-    with pytest.raises(NotFoundError):
+    with pytest.raises(NotFoundError, match=dataset.slug):
         client.datasets.get(dataset.slug)

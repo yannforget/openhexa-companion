@@ -2,6 +2,7 @@
 
 import hashlib
 import hmac
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path
@@ -80,100 +81,22 @@ def build_web_routes(
     session_key = config.derive_key("session")
     allowed_origin = _origin(config.public_url)
     secure_cookie = urlsplit(config.public_url).scheme == "https"
-    dist = dist_dir or _find_dist_dir()
-
-    def sign_cookie(session_id: str) -> str:
-        sig = hmac.new(session_key, session_id.encode(), hashlib.sha256).hexdigest()
-        return f"{session_id}.{sig}"
-
-    def parse_cookie(request: Request) -> str | None:
-        session_id, _, signature = request.cookies.get(SESSION_COOKIE, "").rpartition(".")
-        if not session_id:
-            return None
-        expected = hmac.new(session_key, session_id.encode(), hashlib.sha256).hexdigest()
-        return session_id if hmac.compare_digest(signature, expected) else None
-
-    def set_cookie(response: Response, session_id: str) -> None:
-        response.set_cookie(
-            SESSION_COOKIE,
-            sign_cookie(session_id),
-            max_age=SESSION_LIFETIME,
-            secure=secure_cookie,
-            httponly=True,
-            samesite="lax",
-        )
-
-    def clear_cookie(response: Response) -> None:
-        response.delete_cookie(SESSION_COOKIE, secure=secure_cookie, httponly=True, samesite="lax")
-
-    def check_origin(request: Request) -> None:
-        origin = request.headers.get("origin")
-        if origin is None or _origin(origin) != allowed_origin:
-            raise ApiError("Cross-origin request rejected", status=403)
-
-    async def current_session(request: Request) -> tuple[str | None, Session | None]:
-        session_id = parse_cookie(request)
-        if session_id is None:
-            return None, None
-        session = await anyio.to_thread.run_sync(store.get_session, session_id)
-        return (session_id, session) if session is not None else (None, None)
-
-    async def require_session(request: Request) -> Session | Response:
-        try:
-            check_origin(request)
-        except ApiError as err:
-            return _json_error(err.message, status=err.status)
-        _session_id, session = await current_session(request)
-        if session is None:
-            return _json_error("Sign in with a workspace token to manage your account.", status=401)
-        return session
-
-    async def account_payload(session: Session | None) -> dict[str, Any]:
-        workspaces: list[StoredWorkspace] = []
-        grants: list[UserGrant] = []
-        cli_sessions: list[ActiveCliSession] = []
-        if session is not None:
-            uid = session.user_id
-            workspaces, grants, cli_sessions = await anyio.to_thread.run_sync(
-                lambda: (
-                    store.user_workspaces(uid),
-                    store.user_grants(uid),
-                    store.list_cli_sessions(uid),
-                )
-            )
-        return {
-            "config": {
-                "openhexa_host": urlsplit(config.openhexa_url).netloc,
-                "openhexa_url": config.openhexa_url,
-                "mcp_url": config.mcp_url,
-                "skill_url": SKILL_URL,
-                "version": version("openhexa-companion"),
-            },
-            "default_preset": DEFAULT_LEVEL.value,
-            "presets": _preset_payloads(),
-            "session": {"user_email": session.user_email} if session is not None else None,
-            "workspaces": [
-                {"slug": ws.slug, "name": ws.name, "token_rejected": ws.token_rejected}
-                for ws in workspaces
-            ],
-            "grants": [_grant_view(grant) for grant in grants],
-            "cli_sessions": [_cli_session_view(item) for item in cli_sessions],
-        }
-
-    # OAuth `/connect` endpoints.
+    dist = dist_dir or next(
+        (d for d in (_PACKAGED_FRONTEND, _REPO_FRONTEND) if (d / "index.html").is_file()), None
+    )
 
     async def get_connect(request: Request) -> Response:
         request_id = request.query_params.get("request", "")
         pending = await anyio.to_thread.run_sync(store.get_pending, request_id)
         if pending is None:
-            return _json_error(
+            raise ApiError(
                 "This connection request is unknown or has expired. "
                 "Go back to your AI client and connect again.",
                 status=404,
             )
         client_info = await anyio.to_thread.run_sync(store.get_client, pending.client_id)
         if client_info is None:
-            return _json_error("This connection request is unknown or has expired.", status=404)
+            raise ApiError("This connection request is unknown or has expired.", status=404)
         client = OAuthClientInformationFull.model_validate_json(client_info)
         params = AuthorizationParams.model_validate_json(pending.params)
         return _json_ok(
@@ -189,16 +112,12 @@ def build_web_routes(
         )
 
     async def submit_connect(request: Request) -> Response:
-        try:
-            check_origin(request)
-            body = await _read_json_object(request)
-        except ApiError as err:
-            return _json_error(err.message, status=err.status)
-
-        request_id = str(body.get("request", ""))
+        _check_origin(request, allowed_origin)
+        body = await _read_json_object(request)
+        request_id = _str_field(body, "request")
         pending = await anyio.to_thread.run_sync(store.get_pending, request_id)
         if pending is None:
-            return _json_error(
+            raise ApiError(
                 "This connection request is unknown or has expired. "
                 "Go back to your AI client and connect again.",
                 status=404,
@@ -214,14 +133,10 @@ def build_web_routes(
             await anyio.to_thread.run_sync(store.delete_pending, request_id)
             return _json_ok({"redirect_url": redirect_url(error="access_denied")})
 
-        try:
-            rows = _parse_connect_rows(body.get("workspaces"))
-            user, workspaces, levels = await anyio.to_thread.run_sync(
-                _verify_rows, config, http_transport, rows
-            )
-        except ApiError as err:
-            return _json_error(err.message, status=err.status)
-
+        rows = _parse_connect_rows(body.get("workspaces"))
+        user, workspaces, levels = await anyio.to_thread.run_sync(
+            _verify_rows, config, http_transport, rows
+        )
         code = await anyio.to_thread.run_sync(
             lambda: store.complete_pending(
                 request_id,
@@ -232,33 +147,27 @@ def build_web_routes(
             )
         )
         if code is None:
-            return _json_error("This connection request has expired.", status=404)
+            raise ApiError("This connection request has expired.", status=404)
         # Sign the browser into `/account` so the user can adjust levels or revoke sessions.
         session_id = await anyio.to_thread.run_sync(store.create_session, user.id, user.email)
         response = _json_ok({"redirect_url": redirect_url(code=code)})
-        set_cookie(response, session_id)
+        _set_session_cookie(response, session_key, session_id, secure=secure_cookie)
         return response
 
-    # Account management endpoints.
-
     async def get_account(request: Request) -> Response:
-        _session_id, session = await current_session(request)
-        return _json_ok(await account_payload(session))
+        _session_id, session = await _current_session(request, store, session_key)
+        return _json_ok(await _account_payload(config, store, session))
 
     async def add_workspace(request: Request) -> Response:
-        try:
-            check_origin(request)
-            body = await _read_json_object(request)
-            slug = str(body.get("slug", "")).strip()
-            token = str(body.get("token", "")).strip()
-            user, workspace = await anyio.to_thread.run_sync(
-                _verify_token, config, http_transport, slug, token
-            )
-        except ApiError as err:
-            return _json_error(err.message, status=err.status)
-
+        _check_origin(request, allowed_origin)
+        body = await _read_json_object(request)
+        slug = _str_field(body, "slug")
+        token = _str_field(body, "token")
+        user, workspace = await anyio.to_thread.run_sync(
+            _verify_token, config, http_transport, slug, token
+        )
         await anyio.to_thread.run_sync(store.save_workspace, user.id, workspace)
-        session_id, session = await current_session(request)
+        session_id, session = await _current_session(request, store, session_key)
         active = Session(user.id, user.email)
         new_session_id: str | None = None
         if session is None or session.user_id != user.id:
@@ -268,70 +177,52 @@ def build_web_routes(
                 store.create_session, user.id, user.email
             )
 
-        response = _json_ok(await account_payload(active))
+        response = _json_ok(await _account_payload(config, store, active))
         if new_session_id is not None:
-            set_cookie(response, new_session_id)
+            _set_session_cookie(response, session_key, new_session_id, secure=secure_cookie)
         return response
 
     async def forget_workspace(request: Request) -> Response:
-        session = await require_session(request)
-        if isinstance(session, Response):
-            return session
+        session = await _require_session(request, store, session_key, allowed_origin)
         slug = request.path_params["slug"]
         await anyio.to_thread.run_sync(store.forget_workspace, session.user_id, slug)
-        return _json_ok(await account_payload(session))
+        return _json_ok(await _account_payload(config, store, session))
 
     async def update_grant_workspaces(request: Request) -> Response:
-        session = await require_session(request)
-        if isinstance(session, Response):
-            return session
+        session = await _require_session(request, store, session_key, allowed_origin)
         grant_id = request.path_params["grant_id"]
-        try:
-            body = await _read_json_object(request)
-            slugs, access = _parse_workspace_levels(grant_id, body.get("workspaces"))
-        except ApiError as err:
-            return _json_error(err.message, status=err.status)
+        body = await _read_json_object(request)
+        slugs, access = _parse_workspace_levels(grant_id, body.get("workspaces"))
         await anyio.to_thread.run_sync(
             store.set_grant_workspaces, session.user_id, [grant_id], slugs, access
         )
-        return _json_ok(await account_payload(session))
+        return _json_ok(await _account_payload(config, store, session))
 
     async def disconnect_grant(request: Request) -> Response:
-        session = await require_session(request)
-        if isinstance(session, Response):
-            return session
+        session = await _require_session(request, store, session_key, allowed_origin)
         grant_id = request.path_params["grant_id"]
         await anyio.to_thread.run_sync(store.revoke_user_grant, session.user_id, grant_id)
-        return _json_ok(await account_payload(session))
+        return _json_ok(await _account_payload(config, store, session))
 
     async def revoke_cli_session(request: Request) -> Response:
-        session = await require_session(request)
-        if isinstance(session, Response):
-            return session
+        session = await _require_session(request, store, session_key, allowed_origin)
         session_id = request.path_params["session_id"]
         await anyio.to_thread.run_sync(store.revoke_cli_session, session.user_id, session_id)
-        return _json_ok(await account_payload(session))
+        return _json_ok(await _account_payload(config, store, session))
 
     async def revoke_all_cli_sessions(request: Request) -> Response:
-        session = await require_session(request)
-        if isinstance(session, Response):
-            return session
+        session = await _require_session(request, store, session_key, allowed_origin)
         await anyio.to_thread.run_sync(store.revoke_all_cli_sessions, session.user_id)
-        return _json_ok(await account_payload(session))
+        return _json_ok(await _account_payload(config, store, session))
 
     async def logout(request: Request) -> Response:
-        try:
-            check_origin(request)
-        except ApiError as err:
-            return _json_error(err.message, status=err.status)
-        session_id, _session = await current_session(request)
+        _check_origin(request, allowed_origin)
+        session_id, _session = await _current_session(request, store, session_key)
         if session_id is not None:
             await anyio.to_thread.run_sync(store.delete_session, session_id)
-        response = _json_ok(await account_payload(None))
-        clear_cookie(response)
+        response = _json_ok(await _account_payload(config, store, None))
+        response.delete_cookie(SESSION_COOKIE, secure=secure_cookie, httponly=True, samesite="lax")
         return response
-
-    # Static React SPA routes.
 
     async def spa_home(_request: Request) -> Response:
         return RedirectResponse(f"{config.public_url}/account", headers=SPA_HEADERS)
@@ -352,20 +243,24 @@ def build_web_routes(
         return PlainTextResponse("Not found", status_code=404)
 
     routes: list[Route | Mount] = [
-        Route("/api/connect", get_connect, methods=["GET"]),
-        Route("/api/connect", submit_connect, methods=["POST"]),
-        Route("/api/account", get_account, methods=["GET"]),
-        Route("/api/account/workspaces", add_workspace, methods=["POST"]),
-        Route("/api/account/workspaces/{slug:str}", forget_workspace, methods=["DELETE"]),
+        Route("/api/connect", _api(get_connect), methods=["GET"]),
+        Route("/api/connect", _api(submit_connect), methods=["POST"]),
+        Route("/api/account", _api(get_account), methods=["GET"]),
+        Route("/api/account/workspaces", _api(add_workspace), methods=["POST"]),
+        Route("/api/account/workspaces/{slug:str}", _api(forget_workspace), methods=["DELETE"]),
         Route(
             "/api/account/grants/{grant_id:str}/workspaces",
-            update_grant_workspaces,
+            _api(update_grant_workspaces),
             methods=["PUT"],
         ),
-        Route("/api/account/grants/{grant_id:str}", disconnect_grant, methods=["DELETE"]),
-        Route("/api/account/cli-sessions/{session_id:str}", revoke_cli_session, methods=["DELETE"]),
-        Route("/api/account/cli-sessions", revoke_all_cli_sessions, methods=["DELETE"]),
-        Route("/api/account/logout", logout, methods=["POST"]),
+        Route("/api/account/grants/{grant_id:str}", _api(disconnect_grant), methods=["DELETE"]),
+        Route(
+            "/api/account/cli-sessions/{session_id:str}",
+            _api(revoke_cli_session),
+            methods=["DELETE"],
+        ),
+        Route("/api/account/cli-sessions", _api(revoke_all_cli_sessions), methods=["DELETE"]),
+        Route("/api/account/logout", _api(logout), methods=["POST"]),
         Route("/", spa_home, methods=["GET"]),
         Route("/account", spa_index, methods=["GET"]),
         Route("/connect", spa_index, methods=["GET"]),
@@ -375,6 +270,101 @@ def build_web_routes(
     if dist is not None and (dist / "assets").is_dir():
         routes.append(Mount("/assets", StaticFiles(directory=dist / "assets"), name="assets"))
     return routes
+
+
+def _api(
+    handler: Callable[[Request], Awaitable[Response]],
+) -> Callable[[Request], Awaitable[Response]]:
+    """Turn `ApiError` raised by a JSON route handler into `{"error": ...}`."""
+
+    async def wrapped(request: Request) -> Response:
+        try:
+            return await handler(request)
+        except ApiError as err:
+            return _json_error(err.message, status=err.status)
+
+    return wrapped
+
+
+def _sign(session_key: bytes, session_id: str) -> str:
+    return hmac.new(session_key, session_id.encode(), hashlib.sha256).hexdigest()
+
+
+def _set_session_cookie(
+    response: Response, session_key: bytes, session_id: str, *, secure: bool
+) -> None:
+    response.set_cookie(
+        SESSION_COOKIE,
+        f"{session_id}.{_sign(session_key, session_id)}",
+        max_age=SESSION_LIFETIME,
+        secure=secure,
+        httponly=True,
+        samesite="lax",
+    )
+
+
+def _check_origin(request: Request, allowed_origin: str) -> None:
+    origin = request.headers.get("origin")
+    if origin is None or _origin(origin) != allowed_origin:
+        raise ApiError("Cross-origin request rejected", status=403)
+
+
+async def _current_session(
+    request: Request, store: Store, session_key: bytes
+) -> tuple[str | None, Session | None]:
+    session_id, _, signature = request.cookies.get(SESSION_COOKIE, "").rpartition(".")
+    if not session_id or not hmac.compare_digest(signature, _sign(session_key, session_id)):
+        return None, None
+    session = await anyio.to_thread.run_sync(store.get_session, session_id)
+    return (session_id, session) if session is not None else (None, None)
+
+
+async def _require_session(
+    request: Request, store: Store, session_key: bytes, allowed_origin: str
+) -> Session:
+    _check_origin(request, allowed_origin)
+    _session_id, session = await _current_session(request, store, session_key)
+    if session is None:
+        raise ApiError("Sign in with a workspace token to manage your account.", status=401)
+    return session
+
+
+async def _account_payload(config: Config, store: Store, session: Session | None) -> dict[str, Any]:
+    workspaces: list[StoredWorkspace] = []
+    grants: list[UserGrant] = []
+    cli_sessions: list[ActiveCliSession] = []
+    if session is not None:
+        uid = session.user_id
+        workspaces, grants, cli_sessions = await anyio.to_thread.run_sync(
+            lambda: (
+                store.user_workspaces(uid),
+                store.user_grants(uid),
+                store.list_cli_sessions(uid),
+            )
+        )
+    return {
+        "config": {
+            "openhexa_host": urlsplit(config.openhexa_url).netloc,
+            "openhexa_url": config.openhexa_url,
+            "mcp_url": config.mcp_url,
+            "skill_url": SKILL_URL,
+            "version": version("openhexa-companion"),
+        },
+        "default_preset": DEFAULT_LEVEL.value,
+        "presets": _preset_payloads(),
+        "session": {"user_email": session.user_email} if session is not None else None,
+        "workspaces": [
+            {"slug": ws.slug, "name": ws.name, "token_rejected": ws.token_rejected}
+            for ws in workspaces
+        ],
+        "grants": [_grant_view(grant) for grant in grants],
+        "cli_sessions": [_cli_session_view(item) for item in cli_sessions],
+    }
+
+
+def _str_field(body: dict[str, Any], key: str) -> str:
+    value = body.get(key)
+    return value.strip() if isinstance(value, str) else ""
 
 
 def _verify_token(
@@ -422,8 +412,8 @@ def _parse_connect_rows(raw: Any) -> list[tuple[str, str, Level]]:
     for item in raw:
         if not isinstance(item, dict):
             raise ApiError("Each workspace entry must be an object.")
-        slug = str(item.get("slug", "")).strip()
-        token = str(item.get("token", "")).strip()
+        slug = _str_field(item, "slug")
+        token = _str_field(item, "token")
         if not slug and not token:
             continue
         if not slug or not token:
@@ -507,13 +497,6 @@ def _cli_session_view(item: ActiveCliSession) -> dict[str, Any]:
         "created_at": _iso(item.created_at),
         "expires_at": _iso(item.expires_at),
     }
-
-
-def _find_dist_dir() -> Path | None:
-    for candidate in (_PACKAGED_FRONTEND, _REPO_FRONTEND):
-        if (candidate / "index.html").is_file():
-            return candidate
-    return None
 
 
 def _json_ok(data: Any, *, status: int = 200) -> JSONResponse:

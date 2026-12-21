@@ -9,7 +9,6 @@ from openhexa.companion.cli.common import (
     check_targets,
     confirm,
     cut,
-    emit,
     fetch_limit,
     force_option,
     format_size,
@@ -23,6 +22,7 @@ from openhexa.companion.cli.common import (
     print_json,
     print_table,
     save_stream,
+    source_argument,
     yes_option,
 )
 from openhexa.companion.webapps import Publication
@@ -37,13 +37,6 @@ SCOPES = (
     "DATABASE_READ",
     "PIPELINES_READ",
     "PIPELINES_RUN",
-)
-
-source_argument = click.argument(
-    "source_dir",
-    metavar="[SOURCE]",
-    type=click.Path(exists=True, file_okay=False, path_type=Path),
-    default=".",
 )
 
 
@@ -67,11 +60,12 @@ def list_webapps(client: LazyClient, limit: int | None, as_json: bool) -> None:
         limit,
         empty=f"No webapps in workspace {library.workspace}",
     )
-    emit(
-        items,
-        as_json=as_json,
-        rows=[(w.slug, w.type, "yes" if w.public else "no", w.url) for w in items],
-        headers=("webapp", "type", "public", "url"),
+    if as_json:
+        print_json(items)
+        return
+    print_table(
+        [(w.slug, w.type, "yes" if w.public else "no", w.url) for w in items],
+        ("webapp", "type", "public", "url"),
     )
 
 
@@ -88,7 +82,8 @@ def show(client: LazyClient, webapp: str, as_json: bool) -> None:
     item = library.webapps.get(webapp)
     files = library.webapps.files(webapp) if item.type == "STATIC" else []
     versions = library.webapps.versions(webapp, limit=5) if item.type == "STATIC" else []
-    if emit(nest(item, files=files, versions=versions), as_json=as_json):
+    if as_json:
+        print_json(nest(item, files=files, versions=versions))
         return
     click.echo(f"{item.name} ({item.slug}, {item.type})")
     click.echo(f"URL: {item.url}")
@@ -143,12 +138,14 @@ def download(
     """
     target_dir = output or Path(webapp)
     files = client.get().webapps.files(webapp, version=version, content=True)
-    targets = {f.path: local_path(target_dir, f.path) for f in files if f.content is not None}
+    downloaded = [
+        (f, f.content, local_path(target_dir, f.path)) for f in files if f.content is not None
+    ]
+    targets = {f.path: target for f, _, target in downloaded}
     skipped = [f for f in files if f.content is None]
     check_targets(targets.values(), force=force)
-    for file in files:
-        if file.path in targets:
-            save_stream([file.content or b""], targets[file.path])
+    for _, content, target in downloaded:
+        save_stream([content], target)
     note(f"Downloaded {len(targets)} file(s) to {target_dir}")
     if as_json:
         print_json(
@@ -263,16 +260,18 @@ def list_versions(client: LazyClient, webapp: str, limit: int, as_json: bool) ->
         limit,
         empty=f"Webapp {webapp} has no versions",
     )
-    emit(
-        items,
-        as_json=as_json,
-        rows=[(v.id, format_time(v.created_at), v.author, v.message) for v in items],
-        headers=("version", "published", "author", "message"),
+    if as_json:
+        print_json(items)
+        return
+    print_table(
+        [(v.id, format_time(v.created_at), v.author, v.message) for v in items],
+        ("version", "published", "author", "message"),
     )
 
 
 def _report(result: Publication, *, as_json: bool) -> None:
-    if emit(nest(result.webapp, uploaded=result.uploaded, deleted=result.deleted), as_json=as_json):
+    if as_json:
+        print_json(nest(result.webapp, uploaded=result.uploaded, deleted=result.deleted))
         return
     note(
         f"Published {len(result.uploaded)} file(s), removed {len(result.deleted)}: "

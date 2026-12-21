@@ -5,7 +5,8 @@ import shlex
 import threading
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -14,9 +15,7 @@ import httpx2
 import pytest
 from click.testing import CliRunner, Result
 
-from openhexa.companion import Client
 from openhexa.companion.cli import main
-from openhexa.companion.cli.common import LazyClient
 from openhexa.companion.cli.runtime import LocalServer
 
 Handler = Callable[[dict[str, Any]], dict[str, Any] | httpx2.Response]
@@ -28,7 +27,6 @@ VERSIONS = {
     "docker": "Client: Docker Engine - Community\n Version: 29.0.0\nServer: Docker Engine\n",
     "podman": "Client: Podman Engine\nVersion: 5.8.9\n",
 }
-RECEIVED: list[tuple[str, dict[str, Any]]] = []
 
 
 def _invoke(*args: str) -> Result:
@@ -58,9 +56,6 @@ def _connection(password: str | None) -> Handler:
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.chdir(tmp_path)
     return tmp_path
-
-
-# `hexa local pull | status | clean`
 
 
 def test_pull_saves_connections_with_secrets(project: Path, fake_openhexa: FakeOpenHexa):
@@ -145,9 +140,6 @@ def test_status_and_clean_manage_local_workspace(project: Path):
     assert not LOCAL.exists()
 
 
-# `hexa local run --dry-run`
-
-
 def _fake_engine(bin_dir: Path, name: str, *, has_image: bool) -> None:
     bin_dir.mkdir(exist_ok=True)
     script = bin_dir / name
@@ -164,7 +156,9 @@ def _fake_engine(bin_dir: Path, name: str, *, has_image: bool) -> None:
 
 
 @pytest.fixture
-def run_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def run_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_openhexa: FakeOpenHexa
+) -> Path:
     (tmp_path / "pipe").mkdir()
     (tmp_path / "pipe/pipeline.py").write_text("")
     (tmp_path / ".hexa/workspace/datasets/population/v4").mkdir(parents=True)
@@ -178,10 +172,7 @@ def run_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     }.items():
         monkeypatch.setenv(key, value)
     workspace = {"slug": "ws", "name": "WS", "description": "", "configuration": {}}
-    response = {"data": {"workspace": {**workspace, "dockerImage": "blsq/custom:1.0"}}}
-    transport = httpx2.MockTransport(lambda _request: httpx2.Response(200, json=response))
-    client = Client("https://openhexa.test", "ws", REAL_TOKEN, http_transport=transport)
-    monkeypatch.setattr(LazyClient, "get", lambda _self: client)
+    fake_openhexa(lambda _body: {"workspace": {**workspace, "dockerImage": "blsq/custom:1.0"}})
     return tmp_path
 
 
@@ -226,16 +217,21 @@ def test_dry_run_flags_and_errors(run_project: Path):
     assert "has no value for password" in bad_conn.output
 
 
-# In-container `LocalServer` runtime
+class _UpstreamServer(ThreadingHTTPServer):
+    def __init__(self) -> None:
+        super().__init__(("127.0.0.1", 0), _FakeUpstream)
+        self.received: list[tuple[str, dict[str, Any]]] = []
 
 
 class _FakeUpstream(BaseHTTPRequestHandler):
+    server: _UpstreamServer  # pyrefly: ignore[bad-override-mutable-attribute]
+
     def log_message(self, format: str, *args: Any) -> None:
         pass
 
     def do_POST(self) -> None:
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        RECEIVED.append((self.headers["Authorization"], body))
+        self.server.received.append((self.headers["Authorization"], body))
         if "workspace(" in body["query"]:
             dataset = {"slug": "remote", "workspace": {"slug": "ws"}}
             data: dict[str, Any] = {
@@ -250,16 +246,19 @@ class _FakeUpstream(BaseHTTPRequestHandler):
         self.wfile.write(content)
 
 
-def _serve(server: ThreadingHTTPServer) -> Iterator[ThreadingHTTPServer]:
+@contextmanager
+def _serve[S: ThreadingHTTPServer](server: S) -> Generator[S]:
     thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
     thread.start()
-    yield server
-    server.shutdown()
-    server.server_close()
+    try:
+        yield server
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 @pytest.fixture
-def runtime_server(tmp_path: Path) -> Iterator[tuple[LocalServer, Path, ThreadingHTTPServer]]:
+def runtime_server(tmp_path: Path) -> Iterator[tuple[LocalServer, Path, _UpstreamServer]]:
     for path, content in {
         "datasets/population/v2/pop.csv": "old\n",
         "datasets/population/v10/pop.csv": "district,pop\nA,10\n",
@@ -270,16 +269,14 @@ def runtime_server(tmp_path: Path) -> Iterator[tuple[LocalServer, Path, Threadin
     }.items():
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / path).write_text(content)
-    RECEIVED.clear()
-    for upstream in _serve(ThreadingHTTPServer(("127.0.0.1", 0), _FakeUpstream)):
+    with _serve(_UpstreamServer()) as upstream:
         host, port = upstream.server_address[:2]
         settings = {
             "openhexa_url": f"http://{host!s}:{port}",
             "token": REAL_TOKEN,
             "workspace": "ws",
         }
-        for srv in _serve(LocalServer(settings, tmp_path, tmp_path / "files")):
-            assert isinstance(srv, LocalServer)
+        with _serve(LocalServer(settings, tmp_path, tmp_path / "files")) as srv:
             yield srv, tmp_path, upstream
 
 
@@ -306,7 +303,7 @@ def _gql(server: LocalServer, query: str, **variables: Any) -> dict[str, Any]:
 
 
 def test_runtime_reads_and_writes_local_datasets(
-    runtime_server: tuple[LocalServer, Path, ThreadingHTTPServer],
+    runtime_server: tuple[LocalServer, Path, _UpstreamServer],
 ):
     server, workspace, _upstream = runtime_server
     link = _gql(
@@ -352,17 +349,17 @@ def test_runtime_reads_and_writes_local_datasets(
 
 
 def test_runtime_forwarding_write_blocking_and_security(
-    runtime_server: tuple[LocalServer, Path, ThreadingHTTPServer],
+    runtime_server: tuple[LocalServer, Path, _UpstreamServer],
 ):
     server, workspace, upstream = runtime_server
     assert _gql(server, "{ me { email } }") == {"data": {"forwarded": True}}
-    assert RECEIVED[0][0] == f"Bearer {REAL_TOKEN}"
+    assert upstream.received[0][0] == f"Bearer {REAL_TOKEN}"
 
     merged = _gql(server, '{ workspace(slug: "ws") { datasets { items { id } } } }')
     slugs = [i["dataset"]["slug"] for i in merged["data"]["workspace"]["datasets"]["items"]]
     assert slugs == ["remote", "population"]
 
-    RECEIVED.clear()
+    upstream.received.clear()
     conn = _gql(
         server,
         'query { connectionBySlug(workspaceSlug: "ws", connectionSlug: "dhis") '
@@ -378,7 +375,7 @@ def test_runtime_forwarding_write_blocking_and_security(
 
     refused = _gql(server, 'mutation { createDataset(input: {name: "x"}) { success } }')
     assert "--allow-remote-writes" in refused["errors"][0]["message"]
-    assert RECEIVED == []
+    assert upstream.received == []
 
     # Rejects real token and path traversal
     bad_tok = _http(
@@ -399,10 +396,9 @@ def test_runtime_forwarding_write_blocking_and_security(
         "workspace": "ws",
         "allow_remote_writes": True,
     }
-    for allowed_srv in _serve(LocalServer(settings, workspace, workspace / "files")):
-        assert isinstance(allowed_srv, LocalServer)
+    with _serve(LocalServer(settings, workspace, workspace / "files")) as allowed_srv:
         _gql(allowed_srv, 'mutation { createDataset(input: {name: "x"}) { success } }')
-    assert len(RECEIVED) == 1
+    assert len(upstream.received) == 1
 
 
 @pytest.mark.workspace

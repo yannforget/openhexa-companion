@@ -9,14 +9,13 @@ from typing import get_args
 
 import click
 
-from openhexa.companion import APIError, Client, NotFoundError, PipelineVersion, Run, RunOutput
+from openhexa.companion import APIError, Client, NotFoundError, PipelineVersion, Run
 from openhexa.companion.cli.common import (
     RUN_FAILED_EXIT_CODE,
     LazyClient,
     check_targets,
     confirm,
     cut,
-    emit,
     fetch_limit,
     force_option,
     format_size,
@@ -32,6 +31,7 @@ from openhexa.companion.cli.common import (
     print_table,
     read_parameters,
     save_stream,
+    source_argument,
     yes_option,
 )
 from openhexa.companion.runs import RunStatus
@@ -43,13 +43,6 @@ version_option = click.option(
     "--version",
     "version_name",
     help="Version name or number, such as v3. Defaults to the latest version.",
-)
-
-source_argument = click.argument(
-    "source_dir",
-    metavar="[SOURCE]",
-    type=click.Path(exists=True, file_okay=False, path_type=Path),
-    default=".",
 )
 
 
@@ -81,11 +74,12 @@ def list_pipelines(
         empty=f"No pipelines in workspace {library.workspace}"
         + (f" whose last run is {last_run_status}" if last_run_status else ""),
     )
-    emit(
-        items,
-        as_json=as_json,
-        rows=[(p.code, p.current_version or "", p.schedule or "", p.name) for p in items],
-        headers=("pipeline", "version", "schedule", "name"),
+    if as_json:
+        print_json(items)
+        return
+    print_table(
+        [(p.code, p.current_version or "", p.schedule or "", p.name) for p in items],
+        ("pipeline", "version", "schedule", "name"),
     )
 
 
@@ -99,7 +93,8 @@ def show(client: LazyClient, pipeline: str, version_name: str | None, as_json: b
     library = client.get()
     item = library.pipelines.get(pipeline)
     version = library.pipelines.version(pipeline, version_name)
-    if emit(nest(item, version=version), as_json=as_json):
+    if as_json:
+        print_json(nest(item, version=version))
         return
     click.echo(f"{item.name} ({item.code})")
     if item.schedule:
@@ -164,11 +159,13 @@ def run(
         raise
     started = library.runs.start(version, parameters)
     note(f"Started run {started.id} of {pipeline} version {version.label}")
-    result = follow_run(library, started.id, print_logs=not as_json) if wait else started
-    if not emit(result, as_json=as_json):
+    result = _follow_run(library, started.id, print_logs=not as_json) if wait else started
+    if as_json:
+        print_json(result)
+    else:
         click.echo(result.id)
     if wait:
-        exit_on_failure(result)
+        _exit_on_failure(result)
 
 
 @pipelines.command()
@@ -386,11 +383,12 @@ def list_versions(client: LazyClient, pipeline: str, limit: int, as_json: bool) 
         limit,
         empty=f"Pipeline {pipeline} has no version yet",
     )
-    emit(
-        items,
-        as_json=as_json,
-        rows=[(v.label, format_time(v.created_at), v.description or "") for v in items],
-        headers=("version", "deployed", "message"),
+    if as_json:
+        print_json(items)
+        return
+    print_table(
+        [(v.label, format_time(v.created_at), v.description or "") for v in items],
+        ("version", "deployed", "message"),
     )
 
 
@@ -411,9 +409,6 @@ def delete_version(
     note(f"Deleted version {version.label} of pipeline {pipeline}")
     if as_json:
         print_json(version)
-
-
-# `hexa runs` commands.
 
 
 @click.group()
@@ -437,10 +432,11 @@ def list_runs(client: LazyClient, pipeline: str, limit: int, as_json: bool) -> N
         limit,
         empty=f"Pipeline {pipeline} has no runs",
     )
-    emit(
-        items,
-        as_json=as_json,
-        rows=[
+    if as_json:
+        print_json(items)
+        return
+    print_table(
+        [
             (
                 r.id,
                 r.status,
@@ -451,7 +447,7 @@ def list_runs(client: LazyClient, pipeline: str, limit: int, as_json: bool) -> N
             )
             for r in items
         ],
-        headers=("run", "status", "started", "duration", "version", "trigger"),
+        ("run", "status", "started", "duration", "version", "trigger"),
     )
 
 
@@ -462,7 +458,8 @@ def list_runs(client: LazyClient, pipeline: str, limit: int, as_json: bool) -> N
 def show_run(client: LazyClient, run_id: str, as_json: bool) -> None:
     """Show a run: status, parameters, messages and outputs."""
     run_item = client.get().runs.get(run_id)
-    if emit(run_item, as_json=as_json):
+    if as_json:
+        print_json(run_item)
         return
     click.echo(f"Run {run_item.id} of {run_item.pipeline}, version {run_item.version or 'unknown'}")
     started = format_time(run_item.started_at) if run_item.started_at else "not started"
@@ -481,7 +478,23 @@ def show_run(client: LazyClient, run_id: str, as_json: bool) -> None:
         click.echo("Messages:")
         for message in run_item.messages:
             click.echo(f"  {message.priority:<8} {message.message}")
-    _print_outputs(run_item.outputs)
+    files = [o for o in run_item.outputs if o.type == "file"]
+    tables = [o for o in run_item.outputs if o.type == "table"]
+    others = [o for o in run_item.outputs if o.type not in ("file", "table")]
+    if files:
+        click.echo("Files:")
+        for output in files:
+            size = f"  ({format_size(output.size)})" if output.size is not None else ""
+            click.echo(f"  {output.name}{size}")
+    if tables:
+        click.echo("Tables:")
+        for output in tables:
+            click.echo(f"  {output.name}")
+    if others:
+        click.echo("Other outputs:")
+        for output in others:
+            location = f": {output.uri}" if output.uri else ""
+            click.echo(f"  {output.name or '(unnamed)'} ({output.type}){location}")
     for item in run_item.dataset_versions:
         click.echo(f"Published dataset {item.workspace}/{item.dataset} version {item.version}")
 
@@ -494,15 +507,17 @@ def show_run(client: LazyClient, run_id: str, as_json: bool) -> None:
 def logs(client: LazyClient, run_id: str, follow: bool, as_json: bool) -> None:
     """Print the logs of a run. With --follow, exits with code 5 if it does not succeed."""
     library = client.get()
-    run_item = (
-        follow_run(library, run_id, print_logs=not as_json) if follow else library.runs.get(run_id)
-    )
+    if follow:
+        run_item = _follow_run(library, run_id, print_logs=not as_json)
+        if as_json:
+            print_json(run_item)
+        _exit_on_failure(run_item)
+        return
+    run_item = library.runs.get(run_id)
     if as_json:
         print_json(run_item)
-    elif not follow:
-        click.echo(run_item.logs, nl=False)
-    if follow:
-        exit_on_failure(run_item)
+        return
+    click.echo(run_item.logs, nl=False)
 
 
 @runs.command()
@@ -517,7 +532,7 @@ def stop(client: LazyClient, run_id: str, as_json: bool) -> None:
         print_json(run_item)
 
 
-def follow_run(library: Client, run_id: str, *, print_logs: bool) -> Run:
+def _follow_run(library: Client, run_id: str, *, print_logs: bool) -> Run:
     """Poll a run until it ends, printing new logs to stderr, and return it."""
     printed = 0
     status = None
@@ -535,34 +550,15 @@ def follow_run(library: Client, run_id: str, *, print_logs: bool) -> Run:
         time.sleep(POLL_INTERVAL)
 
 
-def exit_on_failure(run_item: Run) -> None:
+def _exit_on_failure(run_item: Run) -> None:
     """Exit with code 5 if the run did not succeed."""
     if run_item.status != "success":
         raise click.exceptions.Exit(RUN_FAILED_EXIT_CODE)
 
 
 def _report(version: PipelineVersion, action: str, *, as_json: bool) -> None:
-    if emit(version, as_json=as_json):
+    if as_json:
+        print_json(version)
         return
     note(f"{action} version {version.label} of {version.pipeline}")
     click.echo(version.pipeline)
-
-
-def _print_outputs(outputs: list[RunOutput]) -> None:
-    files = [output for output in outputs if output.type == "file"]
-    tables = [output for output in outputs if output.type == "table"]
-    others = [output for output in outputs if output.type not in ("file", "table")]
-    if files:
-        click.echo("Files:")
-        for output in files:
-            size = f"  ({format_size(output.size)})" if output.size is not None else ""
-            click.echo(f"  {output.name}{size}")
-    if tables:
-        click.echo("Tables:")
-        for output in tables:
-            click.echo(f"  {output.name}")
-    if others:
-        click.echo("Other outputs:")
-        for output in others:
-            location = f": {output.uri}" if output.uri else ""
-            click.echo(f"  {output.name or '(unnamed)'} ({output.type}){location}")

@@ -111,17 +111,6 @@ CREATE TABLE IF NOT EXISTS cli_sessions (
 CREATE INDEX IF NOT EXISTS idx_cli_sessions_grant ON cli_sessions (grant_id);
 """
 
-# Selects an unexpired token of an active grant, keyed by table name.
-_TOKEN_QUERIES = {
-    table: f"""
-        SELECT tokens.grant_id, grants.client_id, tokens.scopes, tokens.expires_at
-        FROM {table} AS tokens JOIN grants USING (grant_id)
-        WHERE tokens.token_hash = :token_hash AND tokens.expires_at > :now
-        AND grants.revoked_at IS NULL AND grants.last_used_at > :idle_since
-    """
-    for table in ("access_tokens", "refresh_tokens")
-}
-
 
 @dataclass(frozen=True)
 class Pending:
@@ -275,19 +264,6 @@ class Store:
 
     def close(self) -> None:
         self._conn.close()
-
-    @contextmanager
-    def _transaction(self) -> Generator[sqlite3.Connection]:
-        with self._lock:
-            self._conn.execute("BEGIN IMMEDIATE")
-            try:
-                yield self._conn
-            except BaseException:
-                self._conn.execute("ROLLBACK")
-                raise
-            self._conn.execute("COMMIT")
-
-    # OAuth clients, pending authorizations, codes and tokens.
 
     def save_client(self, client_id: str, info: str) -> None:
         """Save a client registration, given as the JSON of its client information."""
@@ -446,23 +422,6 @@ class Store:
         """Revoke a grant and invalidate all its OAuth and CLI session tokens."""
         with self._transaction() as conn:
             _revoke_grant_rows(conn, grant_id, int(time.time()))
-
-    def _get_token(self, table: str, token: str) -> Token | None:
-        now = int(time.time())
-        with self._transaction() as conn:
-            row = conn.execute(
-                _TOKEN_QUERIES[table],
-                {"token_hash": _hash_secret(token), "now": now, "idle_since": now - IDLE_LIFETIME},
-            ).fetchone()
-            if row is None:
-                return None
-            conn.execute(
-                "UPDATE grants SET last_used_at = ? WHERE grant_id = ? AND last_used_at < ?",
-                (now, row["grant_id"], now - LAST_USED_RESOLUTION),
-            )
-        return Token(row["grant_id"], row["client_id"], row["scopes"].split(), row["expires_at"])
-
-    # Workspaces, grants and browser account sessions.
 
     def grant_workspaces(self, grant_id: str) -> list[GrantWorkspace]:
         """List the workspaces of a grant, ordered by slug."""
@@ -832,6 +791,44 @@ class Store:
                 "AND user_id NOT IN (SELECT user_id FROM sessions)"
             )
 
+    @contextmanager
+    def _transaction(self) -> Generator[sqlite3.Connection]:
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield self._conn
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+            self._conn.execute("COMMIT")
+
+    def _get_token(self, table: str, token: str) -> Token | None:
+        now = int(time.time())
+        with self._transaction() as conn:
+            row = conn.execute(
+                _TOKEN_QUERIES[table],
+                {"token_hash": _hash_secret(token), "now": now, "idle_since": now - IDLE_LIFETIME},
+            ).fetchone()
+            if row is None:
+                return None
+            conn.execute(
+                "UPDATE grants SET last_used_at = ? WHERE grant_id = ? AND last_used_at < ?",
+                (now, row["grant_id"], now - LAST_USED_RESOLUTION),
+            )
+        return Token(row["grant_id"], row["client_id"], row["scopes"].split(), row["expires_at"])
+
+
+# Selects an unexpired token of an active grant, keyed by table name.
+_TOKEN_QUERIES = {
+    table: f"""
+        SELECT tokens.grant_id, grants.client_id, tokens.scopes, tokens.expires_at
+        FROM {table} AS tokens JOIN grants USING (grant_id)
+        WHERE tokens.token_hash = :token_hash AND tokens.expires_at > :now
+        AND grants.revoked_at IS NULL AND grants.last_used_at > :idle_since
+    """
+    for table in ("access_tokens", "refresh_tokens")
+}
+
 
 def _init_schema(conn: sqlite3.Connection) -> None:
     """Create tables if needed and migrate older companion databases to `SCHEMA_VERSION`."""
@@ -845,44 +842,29 @@ def _init_schema(conn: sqlite3.Connection) -> None:
 
 def _migrate_to_levels(conn: sqlite3.Connection) -> None:
     """Upgrade v0 (no permission column) and v1 (comma-separated capabilities) tables to `level`."""
-    if _table_exists(conn, "grant_workspaces"):
-        cols = _table_columns(conn, "grant_workspaces")
-        if "level" not in cols:
-            conn.execute(
-                f"ALTER TABLE grant_workspaces ADD COLUMN level TEXT NOT NULL "
-                f"DEFAULT '{DEFAULT_LEVEL.value}'"
-            )
-            if "capabilities" in cols:
-                rows = conn.execute(
-                    "SELECT grant_id, slug, capabilities FROM grant_workspaces"
-                ).fetchall()
-                conn.executemany(
-                    "UPDATE grant_workspaces SET level = ? WHERE grant_id = ? AND slug = ?",
-                    [
-                        (
-                            _level_from_capabilities(row["capabilities"]).value,
-                            row["grant_id"],
-                            row["slug"],
-                        )
-                        for row in rows
-                    ],
-                )
-    if _table_exists(conn, "cli_sessions"):
-        cols = _table_columns(conn, "cli_sessions")
-        if "level" not in cols:
-            conn.execute(
-                f"ALTER TABLE cli_sessions ADD COLUMN level TEXT NOT NULL "
-                f"DEFAULT '{Level.READ_ONLY.value}'"
-            )
-            if "capabilities" in cols:
-                rows = conn.execute("SELECT session_id, capabilities FROM cli_sessions").fetchall()
-                conn.executemany(
-                    "UPDATE cli_sessions SET level = ? WHERE session_id = ?",
-                    [
-                        (_level_from_capabilities(row["capabilities"]).value, row["session_id"])
-                        for row in rows
-                    ],
-                )
+    migrations = (
+        ("grant_workspaces", DEFAULT_LEVEL, ("grant_id", "slug")),
+        ("cli_sessions", Level.READ_ONLY, ("session_id",)),
+    )
+    for table, default_level, key_cols in migrations:
+        cols = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+        if not cols or "level" in cols:
+            continue
+        conn.execute(
+            f"ALTER TABLE {table} ADD COLUMN level TEXT NOT NULL DEFAULT '{default_level.value}'"
+        )
+        if "capabilities" not in cols:
+            continue
+        select_cols = ", ".join((*key_cols, "capabilities"))
+        where = " AND ".join(f"{col} = ?" for col in key_cols)
+        rows = conn.execute(f"SELECT {select_cols} FROM {table}").fetchall()
+        conn.executemany(
+            f"UPDATE {table} SET level = ? WHERE {where}",
+            [
+                (_level_from_capabilities(row["capabilities"]).value, *(row[c] for c in key_cols))
+                for row in rows
+            ],
+        )
 
 
 def _level_from_capabilities(raw: str) -> Level:
@@ -892,17 +874,6 @@ def _level_from_capabilities(raw: str) -> Level:
     if caps & {"docs_write", "data_publish", "webapp_publish"}:
         return Level.BUILDER
     return Level.READ_ONLY
-
-
-def _table_exists(conn: sqlite3.Connection, name: str) -> bool:
-    row = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)
-    ).fetchone()
-    return row is not None
-
-
-def _table_columns(conn: sqlite3.Connection, name: str) -> set[str]:
-    return {row["name"] for row in conn.execute(f"PRAGMA table_info({name})")}
 
 
 def _upsert_user_workspace(

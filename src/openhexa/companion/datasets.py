@@ -17,6 +17,7 @@ from openhexa.companion.transport import (
     check_uuid,
     format_options,
     guess_content_type,
+    validate_range,
     workspace_not_found,
 )
 
@@ -290,15 +291,20 @@ class Datasets:
         Raises:
             NotFoundError: The workspace has no such dataset.
         """
-        found: dict[str, Any] = {}
+        found: dict[str, Any] | None = None
 
         def fetch_page(page: int, per_page: int) -> dict[str, Any]:
+            nonlocal found
             data = self._find(VERSIONS_QUERY, dataset, page=page, perPage=per_page)
-            found.setdefault("dataset", data)
+            if found is None:
+                found = data
             return data["versions"]
 
-        versions = list(self._transport.paginate(fetch_page, limit))
-        return [_version(item, found["dataset"]) for item in versions]
+        return [
+            _version(item, found)
+            for item in self._transport.paginate(fetch_page, limit)
+            if found is not None
+        ]
 
     def version(
         self, dataset: str, name: str | None = None, *, version_id: str | None = None
@@ -404,19 +410,21 @@ class Datasets:
             ```
 
         Raises:
-            InvalidInputError: `offset` is past the end of the file.
+            InvalidInputError: `offset` is negative or past the end of the file, or `length`
+                is below 1.
             NotFoundError: The file no longer exists.
             PermissionDeniedError: The token may not download this dataset.
         """
+        what = (
+            f"'{file.path}' of dataset '{self._reference(file.workspace, file.dataset)}' "
+            f"version '{file.version}'"
+        )
+        validate_range(offset, length, what=what)
         if offset and offset >= file.size:
             raise InvalidInputError(
                 f"Offset {offset} is past the end of {file.size}-byte '{file.path}'"
             )
         url = self.file_url(file)
-        what = (
-            f"'{file.path}' of dataset '{self._reference(file.workspace, file.dataset)}' "
-            f"version '{file.version}'"
-        )
         with self._transport.download(url, what=what, offset=offset, length=length) as stream:
             yield stream
 
@@ -466,7 +474,7 @@ class Datasets:
         dataset = self._reference(version.workspace, version.dataset)
         if paths is not None:
             urls = {}
-            for path in builtins.list(dict.fromkeys(paths))[:limit]:
+            for path in list(dict.fromkeys(paths))[:limit]:
                 found = self._find_version(FILE_URL_QUERY, version, path=path)["fileByName"]
                 if found is None:
                     raise self._file_not_found(version, path)
@@ -488,6 +496,7 @@ class Datasets:
         OpenHEXA derives the slug from `name`, adding a suffix if it is already used.
 
         Raises:
+            NotFoundError: The workspace does not exist or the token cannot access it.
             PermissionDeniedError: The token may not create datasets.
         """
         result = self._transport.mutate(
@@ -547,6 +556,8 @@ class Datasets:
                 of `path`; compressed files get the type of their compression.
 
         Raises:
+            InvalidInputError: `source` is `bytes` without `path`.
+            NotFoundError: The version no longer exists.
             PermissionDeniedError: The token may not add files to the dataset.
             APIError: The upload failed, `version` is not the latest version (code
                 `LOCKED_VERSION`) or it already has a file at `path` (code `ALREADY_EXISTS`).

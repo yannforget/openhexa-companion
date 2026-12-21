@@ -107,87 +107,20 @@ class FieldRule:
     workspace_arg: str | None = None
     # `(resource_kind, arg_path)` verified via `OwnershipVerifier` when no workspace arg exists.
     ownership: tuple[str, str] | None = None
-    # Extra field-specific check returning `(minimum_level, extra_ownership_checks)`.
-    check: Callable[[SelectedField, str], tuple[Level, list[OwnershipCheck]]] | None = None
     # Whether this mutation carries inline base64/file bundles and shares the upload semaphore.
     large_payload: bool = False
-
-
-def _check_dataset_link(
-    field: SelectedField, session_workspace: str
-) -> tuple[Level, list[OwnershipCheck]]:
-    owner = _require_string_arg(field, "workspaceSlug")
-    slug = _require_string_arg(field, "datasetSlug")
-    if owner == session_workspace:
-        return Level.READ_ONLY, []
-    return Level.READ_ONLY, [
-        OwnershipCheck(kind="shared_dataset", identifier=slug, owner_workspace=owner)
-    ]
-
-
-def _check_update_workspace(
-    field: SelectedField, _session_workspace: str
-) -> tuple[Level, list[OwnershipCheck]]:
-    raw_input = field.arguments.get("input")
-    if isinstance(raw_input, dict) and (set(raw_input) - {"slug", "name", "description"}):
-        return Level.FULL, []
-    return Level.BUILDER, []
-
-
-def _check_update_dataset(
-    field: SelectedField, _session_workspace: str
-) -> tuple[Level, list[OwnershipCheck]]:
-    raw_input = field.arguments.get("input")
-    if isinstance(raw_input, dict) and any(
-        raw_input.get(key) is not None
-        for key in ("visibility", "publicSlug", "sharedWithOrganization")
-    ):
-        return Level.FULL, []
-    return Level.BUILDER, []
-
-
-def _check_object_upload(
-    field: SelectedField, _session_workspace: str
-) -> tuple[Level, list[OwnershipCheck]]:
-    key = _require_string_arg(field, "input.objectKey").lstrip("/")
-    if key == "public" or key.startswith("public/"):
-        return Level.FULL, []
-    return Level.BUILDER, []
-
-
-def _check_webapp_write(
-    field: SelectedField, _session_workspace: str
-) -> tuple[Level, list[OwnershipCheck]]:
-    raw_input = field.arguments.get("input")
-    if not isinstance(raw_input, dict):
-        return Level.BUILDER, []
-    # Guard against accidentally bundling a live CLI session token into a published webapp.
-    files = raw_input.get("files") or (raw_input.get("source") or {}).get("static") or []
-    if isinstance(files, list):
-        for item in files:
-            content = item.get("content") if isinstance(item, dict) else None
-            if isinstance(content, str) and "hcs_" in content:
-                raise ProxyRejectedError(
-                    "Refused to publish webapp: a file appears to contain a CLI session token "
-                    "('hcs_'). Remove the token before publishing."
-                )
-    scopes = raw_input.get("allowedOperations") or []
-    if raw_input.get("isPublic") or (
-        isinstance(scopes, list) and _WEBAPP_WRITE_SCOPES.intersection(scopes)
-    ):
-        return Level.FULL, []
-    return Level.BUILDER, []
 
 
 # Library root fields intentionally blocked by the proxy (connections carry external secrets).
 BLOCKED_LIBRARY_FIELDS: frozenset[str] = frozenset({"connectionBySlug"})
 
 # Single audit table for every GraphQL query and mutation the proxy allows. Verified against
-# every library operation by `tests/test_proxy.py`.
+# every library operation by `tests/test_proxy.py`. Field-specific checks (such as public
+# exposure or shared-dataset lookup) are dispatched by field name in `_evaluate_rules`.
 QUERY_RULES: dict[str, FieldRule] = {
     "me": FieldRule(Level.READ_ONLY),
     "workspace": FieldRule(Level.READ_ONLY, workspace_arg="slug"),
-    "datasetLinkBySlug": FieldRule(Level.READ_ONLY, check=_check_dataset_link),
+    "datasetLinkBySlug": FieldRule(Level.READ_ONLY),
     "pipelines": FieldRule(Level.READ_ONLY, workspace_arg="workspaceSlug"),
     "pipelineByCode": FieldRule(Level.READ_ONLY, workspace_arg="workspaceSlug"),
     "pipelineVersion": FieldRule(Level.READ_ONLY, ownership=("pipeline_version", "id")),
@@ -201,12 +134,8 @@ MUTATION_RULES: dict[str, FieldRule] = {
     # Read-only mutation
     "prepareObjectDownload": FieldRule(Level.READ_ONLY, workspace_arg="input.workspaceSlug"),
     # Builder: documentation, saved queries, datasets, private files & private webapps
-    "updateWorkspace": FieldRule(
-        Level.BUILDER, workspace_arg="input.slug", check=_check_update_workspace
-    ),
-    "updateDataset": FieldRule(
-        Level.BUILDER, ownership=("dataset", "input.datasetId"), check=_check_update_dataset
-    ),
+    "updateWorkspace": FieldRule(Level.BUILDER, workspace_arg="input.slug"),
+    "updateDataset": FieldRule(Level.BUILDER, ownership=("dataset", "input.datasetId")),
     "updateDatasetVersion": FieldRule(
         Level.BUILDER, ownership=("dataset_version", "input.versionId")
     ),
@@ -225,21 +154,11 @@ MUTATION_RULES: dict[str, FieldRule] = {
     "createDatasetVersionFile": FieldRule(
         Level.BUILDER, ownership=("dataset_version", "input.versionId")
     ),
-    "prepareObjectUpload": FieldRule(
-        Level.BUILDER, workspace_arg="input.workspaceSlug", check=_check_object_upload
-    ),
+    "prepareObjectUpload": FieldRule(Level.BUILDER, workspace_arg="input.workspaceSlug"),
     "createWebapp": FieldRule(
-        Level.BUILDER,
-        workspace_arg="input.workspaceSlug",
-        check=_check_webapp_write,
-        large_payload=True,
+        Level.BUILDER, workspace_arg="input.workspaceSlug", large_payload=True
     ),
-    "updateWebapp": FieldRule(
-        Level.BUILDER,
-        ownership=("webapp", "input.id"),
-        check=_check_webapp_write,
-        large_payload=True,
-    ),
+    "updateWebapp": FieldRule(Level.BUILDER, ownership=("webapp", "input.id"), large_payload=True),
     # Full: pipeline runs/deploys, deletes and public exposure
     "runPipeline": FieldRule(Level.FULL, ownership=("pipeline", "input.id")),
     "stopPipeline": FieldRule(Level.FULL, ownership=("pipeline_run", "input.runId")),
@@ -296,8 +215,9 @@ class GraphQLProxy:
                 status=401,
             )
 
-        raw = await self._read_bounded_body(request)
-        if raw is None:
+        try:
+            raw = await self._read_bounded_body(request)
+        except _BodyTooLargeError:
             return JSONResponse(
                 {"error": "REQUEST_TOO_LARGE"},
                 status_code=413,
@@ -307,7 +227,9 @@ class GraphQLProxy:
         try:
             payload = json.loads(raw)
         except ValueError:
-            payload = None
+            return _graphql_error(
+                "Request body must be a JSON object", code="BAD_REQUEST", status=400
+            )
         if not isinstance(payload, dict):
             return _graphql_error(
                 "Request body must be a JSON object", code="BAD_REQUEST", status=400
@@ -379,16 +301,16 @@ class GraphQLProxy:
             return None
         return await anyio.to_thread.run_sync(self._store.authenticate_cli_session, token.strip())
 
-    async def _read_bounded_body(self, request: Request) -> bytes | None:
+    async def _read_bounded_body(self, request: Request) -> bytes:
         length_header = request.headers.get("content-length")
         if length_header and length_header.isdigit() and int(length_header) > self._max_body_bytes:
-            return None
+            raise _BodyTooLargeError
         chunks: list[bytes] = []
         total = 0
         async for chunk in request.stream():
             total += len(chunk)
             if total > self._max_body_bytes:
-                return None
+                raise _BodyTooLargeError
             chunks.append(chunk)
         return b"".join(chunks)
 
@@ -440,7 +362,7 @@ class GraphQLProxy:
             except ValueError as err:
                 raise UpstreamError(f"OpenHEXA returned HTTP {status} during lookup") from err
         if status != 200 or body.get("errors") or not isinstance(body.get("data"), dict):
-            return {}
+            raise UpstreamError(f"OpenHEXA returned HTTP {status} during ownership lookup")
         return body["data"]
 
     async def _sync_token_rejected(self, auth: CliSessionAuth, rejected: bool) -> None:
@@ -618,11 +540,92 @@ def _evaluate_rules(
             checks.append(
                 OwnershipCheck(kind=kind, identifier=_require_string_arg(field, arg_path))
             )
-        if rule.check is not None:
-            extra_level, extra_checks = rule.check(field, session_workspace)
+        extra_check = _FIELD_CHECKS.get(field.name)
+        if extra_check is not None:
+            extra_level, extra_checks = extra_check(field, session_workspace)
             required = max(required, extra_level)
             checks.extend(extra_checks)
     return required, checks, large_payload
+
+
+class _BodyTooLargeError(Exception):
+    """Raised internally when a proxy request body exceeds `MAX_PROXY_BODY_BYTES`."""
+
+
+def _check_dataset_link(
+    field: SelectedField, session_workspace: str
+) -> tuple[Level, list[OwnershipCheck]]:
+    owner = _require_string_arg(field, "workspaceSlug")
+    slug = _require_string_arg(field, "datasetSlug")
+    if owner == session_workspace:
+        return Level.READ_ONLY, []
+    return Level.READ_ONLY, [
+        OwnershipCheck(kind="shared_dataset", identifier=slug, owner_workspace=owner)
+    ]
+
+
+def _check_update_workspace(
+    field: SelectedField, _session_workspace: str
+) -> tuple[Level, list[OwnershipCheck]]:
+    raw_input = field.arguments.get("input")
+    if isinstance(raw_input, dict) and (set(raw_input) - {"slug", "name", "description"}):
+        return Level.FULL, []
+    return Level.BUILDER, []
+
+
+def _check_update_dataset(
+    field: SelectedField, _session_workspace: str
+) -> tuple[Level, list[OwnershipCheck]]:
+    raw_input = field.arguments.get("input")
+    if isinstance(raw_input, dict) and any(
+        raw_input.get(key) is not None
+        for key in ("visibility", "publicSlug", "sharedWithOrganization")
+    ):
+        return Level.FULL, []
+    return Level.BUILDER, []
+
+
+def _check_object_upload(
+    field: SelectedField, _session_workspace: str
+) -> tuple[Level, list[OwnershipCheck]]:
+    key = _require_string_arg(field, "input.objectKey").lstrip("/")
+    if key == "public" or key.startswith("public/"):
+        return Level.FULL, []
+    return Level.BUILDER, []
+
+
+def _check_webapp_write(
+    field: SelectedField, _session_workspace: str
+) -> tuple[Level, list[OwnershipCheck]]:
+    raw_input = field.arguments.get("input")
+    if not isinstance(raw_input, dict):
+        return Level.BUILDER, []
+    # Guard against accidentally bundling a live CLI session token into a published webapp.
+    files = raw_input.get("files") or (raw_input.get("source") or {}).get("static") or []
+    if isinstance(files, list):
+        for item in files:
+            content = item.get("content") if isinstance(item, dict) else None
+            if isinstance(content, str) and "hcs_" in content:
+                raise ProxyRejectedError(
+                    "Refused to publish webapp: a file appears to contain a CLI session token "
+                    "('hcs_'). Remove the token before publishing."
+                )
+    scopes = raw_input.get("allowedOperations") or []
+    if raw_input.get("isPublic") or (
+        isinstance(scopes, list) and _WEBAPP_WRITE_SCOPES.intersection(scopes)
+    ):
+        return Level.FULL, []
+    return Level.BUILDER, []
+
+
+_FIELD_CHECKS: dict[str, Callable[[SelectedField, str], tuple[Level, list[OwnershipCheck]]]] = {
+    "datasetLinkBySlug": _check_dataset_link,
+    "updateWorkspace": _check_update_workspace,
+    "updateDataset": _check_update_dataset,
+    "prepareObjectUpload": _check_object_upload,
+    "createWebapp": _check_webapp_write,
+    "updateWebapp": _check_webapp_write,
+}
 
 
 def _require_string_arg(field: SelectedField, path: str) -> str:

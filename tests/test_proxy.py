@@ -4,7 +4,8 @@ import ast
 import importlib
 import json
 import pkgutil
-from collections.abc import Callable
+from collections.abc import AsyncGenerator, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -59,21 +60,24 @@ def _setup_store(
     return config, store, loaded.grant_id, issued.token
 
 
-def _make_proxy(
-    upstream_handler: Callable[[dict[str, Any]], dict[str, Any]],
+@asynccontextmanager
+async def _make_proxy(
+    upstream_handler: Callable[[dict[str, Any]], dict[str, Any] | httpx2.Response],
     *,
     grant_level: Level = Level.BUILDER,
     session_level: Level = Level.READ_ONLY,
     max_body_bytes: int = 25 * 1024 * 1024,
-) -> tuple[Store, str, str, httpx2.AsyncClient]:
+) -> AsyncGenerator[tuple[Store, str, str, httpx2.AsyncClient]]:
     config, store, grant_id, token = _setup_store(
         grant_level=grant_level, session_level=session_level
     )
 
     def handle_upstream(request: httpx2.Request) -> httpx2.Response:
         assert request.headers["Authorization"] == "Bearer real-openhexa-token"
-        body = upstream_handler(json.loads(request.read()))
-        return httpx2.Response(200, json=body)
+        result = upstream_handler(json.loads(request.read()))
+        if isinstance(result, httpx2.Response):
+            return result
+        return httpx2.Response(200, json=result)
 
     proxy = GraphQLProxy(
         config,
@@ -82,11 +86,15 @@ def _make_proxy(
         max_body_bytes=max_body_bytes,
     )
     app = Starlette(routes=proxy.routes())
-    client = httpx2.AsyncClient(
-        base_url="https://companion.test",
-        transport=httpx2.ASGITransport(app=app),
-    )
-    return store, grant_id, token, client
+    try:
+        async with httpx2.AsyncClient(
+            base_url="https://companion.test",
+            transport=httpx2.ASGITransport(app=app),
+            timeout=10,
+        ) as client:
+            yield store, grant_id, token, client
+    finally:
+        store.close()
 
 
 def test_level_ordering():
@@ -161,9 +169,8 @@ async def test_proxy_scrubs_config_and_blocks_secrets_and_graph_escapes():
             }
         }
 
-    store, _grant, token, client = _make_proxy(upstream, grant_level=Level.BUILDER)
-    headers = {"Authorization": f"Bearer {token}"}
-    async with client:
+    async with _make_proxy(upstream, grant_level=Level.BUILDER) as (_store, _grant, token, client):
+        headers = {"Authorization": f"Bearer {token}"}
         # Allowed read: `configuration` and `config` are always wiped to None
         ok = await client.post(
             "/graphql/",
@@ -218,7 +225,6 @@ async def test_proxy_scrubs_config_and_blocks_secrets_and_graph_escapes():
             res = await client.post("/graphql/", headers=headers, json={"query": query})
             assert res.status_code == 403, f"Expected 403 for: {query}"
             assert res.json()["errors"][0]["extensions"]["code"] == "FORBIDDEN"
-    store.close()
 
 
 @pytest.mark.anyio
@@ -238,11 +244,13 @@ async def test_proxy_enforces_ownership_public_gates_token_leak_and_live_revocat
             return {"data": {"createWebapp": {"success": True, "errors": []}}}
         return {"data": {}}
 
-    store, grant_id, token, client = _make_proxy(
-        upstream, grant_level=Level.BUILDER, session_level=Level.BUILDER
-    )
-    headers = {"Authorization": f"Bearer {token}"}
-    async with client:
+    async with _make_proxy(upstream, grant_level=Level.BUILDER, session_level=Level.BUILDER) as (
+        store,
+        grant_id,
+        token,
+        client,
+    ):
+        headers = {"Authorization": f"Bearer {token}"}
         # Owned dataset mutation succeeds; foreign dataset mutation is blocked
         own_mut = (
             'mutation { createDatasetVersion(input: {datasetId: "ds-own", name: "v1"}) '
@@ -313,17 +321,39 @@ async def test_proxy_enforces_ownership_public_gates_token_leak_and_live_revocat
             json={"query": 'query { workspace(slug: "ws-a") { slug } }'},
         )
         assert after_revoke.status_code == 401
-    store.close()
 
 
 @pytest.mark.anyio
 async def test_proxy_rejects_oversized_request_with_413():
-    store, _grant, token, client = _make_proxy(lambda _b: {"data": {}}, max_body_bytes=64)
-    async with client:
+    async with _make_proxy(lambda _b: {"data": {}}, max_body_bytes=64) as (
+        _store,
+        _grant,
+        token,
+        client,
+    ):
         response = await client.post(
             "/graphql/",
             headers={"Authorization": f"Bearer {token}"},
             json={"query": "query { me { user { id } } }" + " " * 100},
         )
         assert response.status_code == 413
-    store.close()
+
+
+@pytest.mark.anyio
+async def test_proxy_returns_502_when_ownership_lookup_fails_upstream():
+    def failing_upstream(_body: dict[str, Any]) -> httpx2.Response:
+        return httpx2.Response(503, json={"errors": [{"message": "down"}]})
+
+    async with _make_proxy(
+        failing_upstream, grant_level=Level.BUILDER, session_level=Level.BUILDER
+    ) as (_store, _grant, token, client):
+        response = await client.post(
+            "/graphql/",
+            headers={"Authorization": f"Bearer {token}"},
+            json={
+                "query": 'mutation { createDatasetVersion(input: {datasetId: "ds-1", name: "v1"}) '
+                "{ success } }"
+            },
+        )
+        assert response.status_code == 502
+        assert response.json()["errors"][0]["extensions"]["code"] == "UPSTREAM_ERROR"

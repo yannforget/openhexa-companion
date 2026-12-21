@@ -9,7 +9,6 @@ from openhexa.companion import search as search_items
 from openhexa.companion.cli.common import (
     LazyClient,
     cut,
-    emit,
     format_time,
     json_option,
     limit_option,
@@ -17,6 +16,7 @@ from openhexa.companion.cli.common import (
     note,
     pass_client,
     print_json,
+    print_table,
 )
 from openhexa.companion.search import ITEM_TYPES
 
@@ -40,7 +40,8 @@ def show(client: LazyClient, as_json: bool) -> None:
     library = client.get()
     info = library.get_workspace()
     user = library.get_user()
-    if emit(nest(info, url=library.url, user=user), as_json=as_json):
+    if as_json:
+        print_json(nest(info, url=library.url, user=user))
         return
     click.echo(f"{info.name} ({info.slug})")
     click.echo(f"OpenHEXA: {library.url}")
@@ -66,7 +67,8 @@ def homepage(client: LazyClient, as_json: bool) -> None:
     workspace, whose `description` is the homepage.
     """
     info = client.get().get_workspace()
-    if emit(info, as_json=as_json):
+    if as_json:
+        print_json(info)
         return
     click.echo(info.description, nl=False)
 
@@ -122,10 +124,11 @@ def search(
         note(f"Showing {len(result.hits)} of {total} matches ({counts}); use -n to show more")
     elif not total:
         note(f"No match among {result.searched} items")
-    emit(
-        [nest(hit.item, extract=hit.extract) for hit in result.hits],
-        as_json=as_json,
-        rows=[
+    if as_json:
+        print_json([nest(hit.item, extract=hit.extract) for hit in result.hits])
+        return
+    print_table(
+        [
             (
                 hit.item.type,
                 hit.item.reference,
@@ -134,7 +137,7 @@ def search(
             )
             for hit in result.hits
         ],
-        headers=("type", "reference", "updated", "name"),
+        ("type", "reference", "updated", "name"),
     )
 
 
@@ -156,12 +159,10 @@ def list_connections(client: LazyClient, limit: int | None, as_json: bool) -> No
         empty=f"No connections in workspace {library.workspace}",
         complete=True,
     )
-    emit(
-        [connection_json(c, show_secrets=False) for c in items],
-        as_json=as_json,
-        rows=[(c.slug, c.type, c.name) for c in items],
-        headers=("connection", "type", "name"),
-    )
+    if as_json:
+        print_json([connection_json(c, show_secrets=False) for c in items])
+        return
+    print_table([(c.slug, c.type, c.name) for c in items], ("connection", "type", "name"))
 
 
 @connections.command("show")
@@ -177,7 +178,8 @@ def show_connection(client: LazyClient, slug: str, show_secrets: bool, as_json: 
     """Show the fields of a connection, with secret values hidden by default."""
     connection = client.get().connections.get(slug)
     values = connection.values(include_secrets=show_secrets)
-    if emit(connection_json(connection, show_secrets=show_secrets), as_json=as_json):
+    if as_json:
+        print_json(connection_json(connection, show_secrets=show_secrets))
         return
     click.echo(f"{connection.name} ({connection.slug}, {connection.type})")
     if connection.description:

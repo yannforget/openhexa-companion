@@ -12,13 +12,13 @@ import click
 from openhexa.companion.cli.common import (
     LazyClient,
     cut,
-    emit,
     fetch_limit,
     format_time,
     json_option,
     limit_option,
     note,
     pass_client,
+    print_json,
     print_table,
 )
 
@@ -43,7 +43,10 @@ def tables(client: LazyClient, limit: int | None, as_json: bool) -> None:
         limit,
         empty="The workspace database has no tables",
     )
-    emit(items, as_json=as_json, rows=[(t.name, t.rows) for t in items], headers=("table", "rows"))
+    if as_json:
+        print_json(items)
+        return
+    print_table([(t.name, t.rows) for t in items], ("table", "rows"))
 
 
 @database.command()
@@ -53,7 +56,8 @@ def tables(client: LazyClient, limit: int | None, as_json: bool) -> None:
 def show(client: LazyClient, table: str, as_json: bool) -> None:
     """Show a database table, its row count and its columns."""
     item = client.get().database.table(table)
-    if emit(item, as_json=as_json):
+    if as_json:
+        print_json(item)
         return
     rows = "unknown rows" if item.rows is None else f"{item.rows} rows"
     click.echo(f"{item.name} ({rows})")
@@ -68,7 +72,7 @@ def show(client: LazyClient, table: str, as_json: bool) -> None:
     "-f",
     "--file",
     "sql_file",
-    type=click.Path(dir_okay=False, allow_dash=True, path_type=Path),
+    type=click.Path(exists=True, dir_okay=False, allow_dash=True, path_type=Path),
     help="Read the SQL statement from a file, or `-` for standard input.",
 )
 @limit_option("rows", default=50)
@@ -87,9 +91,21 @@ def query(
     password or direct PostgreSQL connection is needed. Pass SQL as an argument, or
     read it with --file (use `-` for stdin).
     """
-    statement = _read_sql(sql, sql_file)
+    if sql is not None and sql_file is not None:
+        raise click.UsageError("Give either a SQL argument or --file, not both")
+    if sql_file is not None:
+        statement = (
+            sys.stdin.read() if str(sql_file) == "-" else sql_file.read_text(encoding="utf-8")
+        )
+    elif sql is not None:
+        statement = sql
+    else:
+        raise click.UsageError("Give a SQL statement or pass --file")
+    if not statement.strip():
+        raise click.UsageError("SQL statement is empty")
     result = client.get().database.query(statement, max_rows=limit)
-    if emit(result, as_json=as_json):
+    if as_json:
+        print_json(result)
         return
     if not result.rows:
         note("Query returned no rows")
@@ -159,14 +175,15 @@ def list_queries(client: LazyClient, limit: int | None, as_json: bool) -> None:
         limit,
         empty=f"No saved queries in workspace {library.workspace}",
     )
-    emit(
-        items,
-        as_json=as_json,
-        rows=[
+    if as_json:
+        print_json(items)
+        return
+    print_table(
+        [
             (q.slug, "shared" if q.shared else "private", format_time(q.updated_at), q.name)
             for q in items
         ],
-        headers=("query", "visibility", "updated", "name"),
+        ("query", "visibility", "updated", "name"),
     )
 
 
@@ -177,7 +194,8 @@ def list_queries(client: LazyClient, limit: int | None, as_json: bool) -> None:
 def show_query(client: LazyClient, slug: str, as_json: bool) -> None:
     """Show a saved query: its details, then its SQL."""
     item = client.get().saved_queries.get(slug)
-    if emit(item, as_json=as_json):
+    if as_json:
+        print_json(item)
         return
     visibility = "shared with the workspace" if item.shared else "private"
     click.echo(f"{item.name} ({item.slug}, {visibility})")
@@ -195,7 +213,8 @@ def show_query(client: LazyClient, slug: str, as_json: bool) -> None:
 def sql(client: LazyClient, slug: str, as_json: bool) -> None:
     """Print only the SQL of a saved query, to pipe or save it."""
     item = client.get().saved_queries.get(slug)
-    if emit(item, as_json=as_json):
+    if as_json:
+        print_json(item)
         return
     click.echo(item.sql, nl=False)
 
@@ -220,21 +239,8 @@ def create(
     item = client.get().saved_queries.create(
         name, source.read(), description=description, shared=shared
     )
-    if emit(item, as_json=as_json):
+    if as_json:
+        print_json(item)
         return
     note(f"Saved query {item.name}")
     click.echo(item.slug)
-
-
-def _read_sql(sql: str | None, sql_file: Path | None) -> str:
-    if sql is not None and sql_file is not None:
-        raise click.UsageError("Give either a SQL argument or --file, not both")
-    if sql_file is not None:
-        text = sys.stdin.read() if str(sql_file) == "-" else sql_file.read_text(encoding="utf-8")
-    elif sql is not None:
-        text = sql
-    else:
-        raise click.UsageError("Give a SQL statement or pass --file")
-    if not text.strip():
-        raise click.UsageError("SQL statement is empty")
-    return text

@@ -50,7 +50,6 @@ query WebappFiles($workspace: String!, $slug: String!, $ref: String, $content: B
       type
       size
       encoding
-      tooLarge
       content @include(if: $content)
     }
   }
@@ -97,7 +96,7 @@ class Webapp:
     type: str
     url: str
     public: bool
-    scopes: builtins.list[str]
+    scopes: list[str]
     version: str | None
     id: str
 
@@ -126,8 +125,8 @@ class Publication:
     """The result of publishing a static webapp."""
 
     webapp: Webapp
-    uploaded: builtins.list[str]
-    deleted: builtins.list[str]
+    uploaded: list[str]
+    deleted: list[str]
 
 
 class Webapps:
@@ -157,16 +156,21 @@ class Webapps:
     def files(
         self, slug: str, *, version: str | None = None, content: bool = False
     ) -> builtins.list[WebappFile]:
-        """List the files of a static webapp (optionally with bytes)."""
+        """List the files of a static webapp (optionally with bytes).
+
+        Raises:
+            NotFoundError: The workspace has no webapp `slug`.
+        """
+        # Resolve publishedVersion so readers see the live site rather than an unpublished commit.
         return self._files(slug, version or self.get(slug).version, content=content)
 
-    def _files(self, slug: str, ref: str | None, *, content: bool) -> builtins.list[WebappFile]:
-        data = self._find(FILES_QUERY, slug, ref=ref, content=content)["files"] or []
-        return [_file(item) for item in data if item["type"] == "file"]
-
     def versions(self, slug: str, *, limit: int | None = 20) -> builtins.list[WebappVersion]:
-        """List the versions of a static webapp, newest first."""
-        items: builtins.list[dict[str, Any]] = []
+        """List the versions of a static webapp, newest first.
+
+        Raises:
+            NotFoundError: The workspace has no webapp `slug`.
+        """
+        items: list[dict[str, Any]] = []
         page = 1
         while limit is None or len(items) < limit:
             data = self._find(VERSIONS_QUERY, slug, page=page, perPage=VERSIONS_PAGE_SIZE)
@@ -198,6 +202,7 @@ class Webapps:
 
         Raises:
             InvalidInputError: `source` has no `index.html`.
+            NotFoundError: The workspace does not exist or the token cannot access it.
             PermissionDeniedError: The token may not create webapps.
             APIError: OpenHEXA rejected the webapp.
         """
@@ -235,6 +240,7 @@ class Webapps:
         files = package_site(source)
         webapp = self.get(slug)
         sent = {file["path"] for file in files}
+        # Diff against ref=None (latest git commit) so deletions match what updateWebapp commits on.
         latest = self._files(slug, None, content=False)
         deleted = sorted(file.path for file in latest if file.path not in sent)
         result = self._transport.mutate(
@@ -270,6 +276,10 @@ class Webapps:
             reasons=WEBAPP_ERRORS,
         )
 
+    def _files(self, slug: str, ref: str | None, *, content: bool) -> builtins.list[WebappFile]:
+        data = self._find(FILES_QUERY, slug, ref=ref, content=content)["files"] or []
+        return [_file(item) for item in data if item["type"] == "file"]
+
     def _find(self, query: str, slug: str, **variables: Any) -> dict[str, Any]:
         data = self._transport.query(
             query, {"workspace": self._workspace, "slug": slug, **variables}
@@ -283,7 +293,7 @@ class Webapps:
         return data
 
 
-def package_site(source: Path) -> builtins.list[dict[str, str]]:
+def package_site(source: Path) -> list[dict[str, str]]:
     """Read the files of the site in `source` for a publication request.
 
     Raises:

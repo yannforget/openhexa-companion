@@ -10,16 +10,18 @@ from openhexa.companion.cli.common import (
     check_targets,
     confirm,
     cut,
-    emit,
+    force_option,
     format_size,
     format_time,
     json_option,
     limit_option,
     local_path,
     nest,
+    note,
     pass_client,
     print_bytes,
     print_json,
+    print_table,
     save_stream,
     upload_pairs,
     yes_option,
@@ -50,10 +52,11 @@ def list_files(
         empty=f"No files in {directory or 'the root'}",
         complete=True,
     )
-    emit(
-        items,
-        as_json=as_json,
-        rows=[
+    if as_json:
+        print_json(items)
+        return
+    print_table(
+        [
             (
                 item.path,
                 "" if item.is_directory else format_size(item.size),
@@ -61,7 +64,7 @@ def list_files(
             )
             for item in items
         ],
-        headers=("path", "size", "updated"),
+        ("path", "size", "updated"),
     )
 
 
@@ -74,7 +77,7 @@ def list_files(
     default=Path(),
     help="Directory to save the files in. Defaults to the current directory.",
 )
-@click.option("--force", is_flag=True, help="Replace local files that already exist.")
+@force_option
 @json_option
 @pass_client
 def download(
@@ -106,8 +109,8 @@ def download(
     for file, target in targets:
         with library.files.read(file.path) as stream:
             save_stream(stream, target)
-        click.echo(f"{target} ({format_size(file.size)})", err=True)
-    click.echo(f"Downloaded {len(targets)} file(s) to {root}", err=True)
+        note(f"{target} ({format_size(file.size)})")
+    note(f"Downloaded {len(targets)} file(s) to {root}")
     if as_json:
         print_json([nest(file, local_path=str(target)) for file, target in targets])
 
@@ -164,10 +167,10 @@ def upload(
     uploaded = []
     for local, path in pairs:
         uploaded.append(library.files.upload(local, path))
-        click.echo(f"{path} ({format_size(local.stat().st_size)})", err=True)
-    click.echo(f"Uploaded {len(pairs)} file(s)", err=True)
+        note(f"{path} ({format_size(local.stat().st_size)})")
+    note(f"Uploaded {len(pairs)} file(s)")
     if any(path.startswith("public/") for _, path in pairs):
-        click.echo("Warning: anyone with the link can download files in public/", err=True)
+        note("Warning: anyone with the link can download files in public/")
     if as_json:
         print_json(uploaded)
 
@@ -190,7 +193,7 @@ def delete(client: LazyClient, path: str, yes: bool, as_json: bool) -> None:
     else:
         confirm(f"Delete '{item.path}'", yes=yes)
     library.files.delete(item.path)
-    click.echo(f"Deleted {item.path}", err=True)
+    note(f"Deleted {item.path}")
     if as_json:
         print_json(item)
 
@@ -199,18 +202,15 @@ def _check_remote_targets(library: Client, paths: list[str]) -> None:
     """Refuse to replace workspace files, listing each destination directory once."""
     remote: set[str] = set()
     for directory in sorted({PurePosixPath(path).parent.as_posix() for path in paths}):
-        remote |= _paths_in(library, "" if directory == "." else directory)
+        try:
+            remote |= {
+                item.path for item in library.files.list("" if directory == "." else directory)
+            }
+        except NotFoundError:
+            pass
     existing = [path for path in paths if path in remote]
     if existing:
         raise click.ClickException(
             f"Not uploading: {', '.join(existing)} already exist in the workspace files. "
             "Use --force to replace."
         )
-
-
-def _paths_in(library: Client, directory: str) -> set[str]:
-    """The paths directly in `directory` of the workspace files, none if it does not exist."""
-    try:
-        return {item.path for item in library.files.list(directory)}
-    except NotFoundError:
-        return set()

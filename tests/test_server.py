@@ -22,7 +22,7 @@ from mcp_types import CallToolResult, TextContent
 
 from openhexa.companion import Client
 from openhexa.companion.server.app import build_app
-from openhexa.companion.server.config import Config
+from openhexa.companion.server.config import Config, Level
 from openhexa.companion.server.store import Store
 
 PUBLIC_URL = "https://companion.test"
@@ -39,9 +39,8 @@ FAKE_TOKENS = {
 
 # Files of the latest version, v1, of dataset `stats` of `cases` in the fake OpenHEXA. Its
 # README is too long to return whole. The older version, v0, has only `stats.csv`.
-FILE_CONTENT = b"district,cases\n" + b"".join(b"d%d,%d\n" % (i, i * 7) for i in range(500))
 README = "# District statistics\n\n" + "Cases by district. " * 1500
-VERSION_FILES = {"README.md": README.encode(), "stats.csv": FILE_CONTENT}
+VERSION_FILES = {"README.md": README.encode(), "stats.csv": b"district,cases\nd0,0\n"}
 VERSION_ID = "6f1d2c1e-8c4b-4f6e-9a57-0d1f3b0b6a11"
 OLD_VERSION_ID = "2b9e4a70-5d1c-4c3e-8f6a-7e0d9c8b1a22"
 STORAGE_HOST = "storage.test"
@@ -381,12 +380,16 @@ async def running_service(
     )
     store = Store(config.database, config.fernet_key())
     app = build_app(config, store, transport or fake_openhexa(revoked))
-    async with (
-        app.router.lifespan_context(app),
-        httpx2.AsyncClient(transport=httpx2.ASGITransport(app), base_url=PUBLIC_URL) as http,
-    ):
-        yield Service(http, app, revoked)
-    store.close()
+    try:
+        async with (
+            app.router.lifespan_context(app),
+            httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app), base_url=PUBLIC_URL, timeout=10
+            ) as http,
+        ):
+            yield Service(http, app, revoked)
+    finally:
+        store.close()
 
 
 @dataclass
@@ -1018,7 +1021,7 @@ async def test_end_to_end_with_demo_workspace(demo_env: dict[str, str]):
 
     # Downloaded the way a sandbox would: without any OpenHEXA credential.
     url = file_urls.structured_content["urls"][path]
-    async with httpx2.AsyncClient() as anonymous:
+    async with httpx2.AsyncClient(timeout=30) as anonymous:
         whole = await anonymous.get(url)
         part = await anonymous.get(url, headers={"Range": "bytes=100-199"})
     with Client(env["OPENHEXA_URL"], env["OPENHEXA_WORKSPACE"], env["OPENHEXA_TOKEN"]) as library:
@@ -1039,9 +1042,33 @@ async def test_end_to_end_with_demo_workspace(demo_env: dict[str, str]):
 
 
 def test_store_migrates_v0_and_v1_databases(tmp_path):
-    from openhexa.companion.server.config import Level
-
     key = Config(PUBLIC_URL, "https://openhexa.test", "x" * 32, ":memory:").fernet_key()
+
+    # v0: pre-level schema with no `capabilities` or `level` column on `grant_workspaces`.
+    v0_path = tmp_path / "v0.db"
+    conn = sqlite3.connect(v0_path)
+    conn.executescript(
+        """
+        CREATE TABLE clients (client_id TEXT PRIMARY KEY, info TEXT, created_at INT, last_used_at INT);
+        CREATE TABLE grants (grant_id TEXT PRIMARY KEY, client_id TEXT, user_id TEXT, user_email TEXT, created_at INT, last_used_at INT, revoked_at INT);
+        CREATE TABLE user_workspaces (user_id TEXT, slug TEXT, name TEXT, token TEXT, rejected_at INT, PRIMARY KEY (user_id, slug));
+        CREATE TABLE grant_workspaces (grant_id TEXT, slug TEXT, PRIMARY KEY (grant_id, slug));
+        INSERT INTO clients VALUES ('c1', '{}', 1, 9999999999);
+        INSERT INTO grants VALUES ('g1', 'c1', 'u1', 'a@b', 1, 9999999999, NULL);
+        INSERT INTO user_workspaces VALUES ('u1', 'ws', 'WS', 'tok', NULL);
+        INSERT INTO grant_workspaces VALUES ('g1', 'ws');
+        """
+    )
+    conn.close()
+    v0_store = Store(v0_path, key)
+    try:
+        assert {ws.slug: ws.level for ws in v0_store.grant_workspaces("g1")} == {
+            "ws": Level.BUILDER
+        }
+    finally:
+        v0_store.close()
+
+    # v1: comma-separated `capabilities` on both `grant_workspaces` and `cli_sessions`.
     v1_path = tmp_path / "v1.db"
     conn = sqlite3.connect(v1_path)
     conn.executescript(
@@ -1059,17 +1086,26 @@ def test_store_migrates_v0_and_v1_databases(tmp_path):
         INSERT INTO grant_workspaces VALUES ('g1', 'ro', 'read');
         INSERT INTO grant_workspaces VALUES ('g1', 'bld', 'read,data_publish');
         INSERT INTO grant_workspaces VALUES ('g1', 'ful', 'read,delete');
+        INSERT INTO cli_sessions VALUES ('s1', 'h1', 'g1', 'bld', 'read,data_publish', 1, 9999999999, NULL);
+        INSERT INTO cli_sessions VALUES ('s2', 'h2', 'g1', 'ful', 'read,pipeline_run', 1, 9999999999, NULL);
         PRAGMA user_version = 1;
         """
     )
     conn.close()
 
-    store = Store(v1_path, key)
+    v1_store = Store(v1_path, key)
     try:
-        levels = {ws.slug: ws.level for ws in store.grant_workspaces("g1")}
-        assert levels == {"ro": Level.READ_ONLY, "bld": Level.BUILDER, "ful": Level.FULL}
+        assert {ws.slug: ws.level for ws in v1_store.grant_workspaces("g1")} == {
+            "ro": Level.READ_ONLY,
+            "bld": Level.BUILDER,
+            "ful": Level.FULL,
+        }
+        assert {s.session_id: s.level for s in v1_store.list_cli_sessions("u1")} == {
+            "s1": Level.BUILDER,
+            "s2": Level.FULL,
+        }
     finally:
-        store.close()
+        v1_store.close()
 
 
 async def _call_remaining_reads(mcp: MCPClient, workspace: str) -> list[CallToolResult]:

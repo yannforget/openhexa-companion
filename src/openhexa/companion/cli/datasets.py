@@ -12,8 +12,8 @@ from openhexa.companion.cli.common import (
     check_targets,
     confirm,
     cut,
-    emit,
     fetch_limit,
+    force_option,
     format_size,
     format_time,
     json_option,
@@ -36,6 +36,10 @@ SHOWN_VERSIONS = 5
 version_option = click.option(
     "--version", "version_name", help="Version name. Defaults to the latest version."
 )
+description_option = click.option(
+    "-d", "--description", help="Description of the dataset, in Markdown."
+)
+message_option = click.option("-m", "--message", help="What changed in this version.")
 
 
 @click.group()
@@ -59,14 +63,15 @@ def list_datasets(client: LazyClient, limit: int | None, as_json: bool) -> None:
         limit,
         empty=f"No datasets in workspace {workspace}",
     )
-    emit(
-        items,
-        as_json=as_json,
-        rows=[
+    if as_json:
+        print_json(items)
+        return
+    print_table(
+        [
             (d.slug if d.workspace == workspace else d.reference, d.latest_version, d.name)
             for d in items
         ],
-        headers=("dataset", "latest version", "name"),
+        ("dataset", "latest version", "name"),
     )
 
 
@@ -120,17 +125,18 @@ def files(
     """
     library = client.get()
     version = library.datasets.version(dataset, version_name)
-    click.echo(f"Version {version.name}", err=True)
+    note(f"Version {version.name}")
     items = cut(
         library.datasets.files(version, limit=fetch_limit(limit)),
         limit,
         empty=f"Version {version.name} of dataset {dataset} has no files",
     )
-    emit(
-        items,
-        as_json=as_json,
-        rows=[(f.path, format_size(f.size), f.content_type) for f in items],
-        headers=("path", "size", "content type"),
+    if as_json:
+        print_json(items)
+        return
+    print_table(
+        [(f.path, format_size(f.size), f.content_type) for f in items],
+        ("path", "size", "content type"),
     )
 
 
@@ -146,7 +152,7 @@ def files(
     help="Directory to save the files in, keeping their paths within the version. "
     "Defaults to the current directory.",
 )
-@click.option("--force", is_flag=True, help="Replace local files that already exist.")
+@force_option
 @json_option
 @pass_client
 def download(
@@ -177,8 +183,8 @@ def download(
     for file, target in targets:
         with library.datasets.read(file) as stream:
             save_stream(stream, target)
-        click.echo(f"{target} ({format_size(file.size)})", err=True)
-    click.echo(f"Downloaded {len(targets)} file(s) of version {version.name} to {output}", err=True)
+        note(f"{target} ({format_size(file.size)})")
+    note(f"Downloaded {len(targets)} file(s) of version {version.name} to {output}")
     if as_json:
         print_json([nest(file, local_path=str(target)) for file, target in targets])
 
@@ -211,7 +217,7 @@ def urls(
     """
     library = client.get()
     version = library.datasets.version(dataset, version_name)
-    click.echo(f"Version {version.name}", err=True)
+    note(f"Version {version.name}")
     if paths:
         found = library.datasets.file_urls(version, paths)
     else:
@@ -259,12 +265,6 @@ def read(
         print_bytes(stream)
 
 
-description_option = click.option(
-    "-d", "--description", help="Description of the dataset, in Markdown."
-)
-message_option = click.option("-m", "--message", help="What changed in this version.")
-
-
 @datasets.command()
 @click.argument("name")
 @click.argument("sources", nargs=-1, type=click.Path(exists=True, path_type=Path))
@@ -302,8 +302,10 @@ def create(
     if uploads:
         version = _publish(library, item.slug, uploads, version_name or "v1", message)
         item = library.datasets.get(item.slug)
-    if not emit(item if version is None else nest(item, version=version), as_json=as_json):
-        click.echo(item.slug)
+    if as_json:
+        print_json(item if version is None else nest(item, version=version))
+        return
+    click.echo(item.slug)
 
 
 @datasets.command()
@@ -330,8 +332,10 @@ def publish(
     """
     uploads = upload_pairs(sources)
     version = _publish(client.get(), dataset, uploads, version_name, message)
-    if not emit(version, as_json=as_json):
-        click.echo(version["name"])
+    if as_json:
+        print_json(version)
+        return
+    click.echo(version["name"])
 
 
 @datasets.command()
@@ -356,7 +360,7 @@ def update(
     if name is None and description is None:
         raise click.UsageError("Give --name or --description")
     item = client.get().datasets.update(dataset, name=name, description=description)
-    click.echo(f"Updated dataset {item.reference}", err=True)
+    note(f"Updated dataset {item.reference}")
     if as_json:
         print_json(item)
 
@@ -377,7 +381,7 @@ def delete(client: LazyClient, dataset: str, yes: bool, as_json: bool) -> None:
     count = len(library.datasets.versions(dataset))
     confirm(f"Delete dataset '{item.reference}' and its {count} version(s)", yes=yes)
     library.datasets.delete(dataset)
-    click.echo(f"Deleted dataset {item.reference}", err=True)
+    note(f"Deleted dataset {item.reference}")
     if as_json:
         print_json(item)
 
@@ -402,8 +406,10 @@ def list_versions(client: LazyClient, dataset: str, limit: int, as_json: bool) -
         limit,
         empty=f"Dataset {dataset} has no version yet",
     )
-    if not emit(items, as_json=as_json):
-        _print_versions(items)
+    if as_json:
+        print_json(items)
+        return
+    _print_versions(items)
 
 
 @versions.command("update")
@@ -428,7 +434,7 @@ def update_version(
     library = client.get()
     version = library.datasets.version(dataset, version_name)
     result = library.datasets.update_version(version, name=name, changelog=message)
-    click.echo(f"Updated version {result.name} of dataset {dataset}", err=True)
+    note(f"Updated version {result.name} of dataset {dataset}")
     if as_json:
         print_json(result)
 
@@ -455,7 +461,7 @@ def delete_version(
         yes=yes,
     )
     library.datasets.delete_version(version)
-    click.echo(f"Deleted version {version.name} of dataset {dataset}", err=True)
+    note(f"Deleted version {version.name} of dataset {dataset}")
     if as_json:
         print_json(version)
 
@@ -486,7 +492,7 @@ def set_attribute(client: LazyClient, dataset: str, key: str, value: str, as_jso
     except json.JSONDecodeError:
         parsed = value
     item = client.get().datasets.set_attribute(dataset, key, parsed)
-    click.echo(f"Set {key}={json.dumps(parsed, ensure_ascii=False)} on {item.reference}", err=True)
+    note(f"Set {key}={json.dumps(parsed, ensure_ascii=False)} on {item.reference}")
     if as_json:
         print_json(item)
 
@@ -499,7 +505,7 @@ def set_attribute(client: LazyClient, dataset: str, key: str, value: str, as_jso
 def delete_attribute(client: LazyClient, dataset: str, key: str, as_json: bool) -> None:
     """Remove the attribute KEY of a dataset. With --json, prints the dataset."""
     item = client.get().datasets.delete_attribute(dataset, key)
-    click.echo(f"Removed {key} from {item.reference}", err=True)
+    note(f"Removed {key} from {item.reference}")
     if as_json:
         print_json(item)
 
@@ -520,10 +526,8 @@ def _publish(
     uploaded = []
     for local, path in uploads:
         uploaded.append(library.datasets.upload(version, local, path))
-        click.echo(f"{path} ({format_size(local.stat().st_size)})", err=True)
-    click.echo(
-        f"Published version {version.name} of {dataset} with {len(uploaded)} file(s)", err=True
-    )
+        note(f"{path} ({format_size(local.stat().st_size)})")
+    note(f"Published version {version.name} of {dataset} with {len(uploaded)} file(s)")
     return nest(version, files=uploaded)
 
 

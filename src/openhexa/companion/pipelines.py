@@ -158,7 +158,7 @@ class PipelineParameter:
     required: bool
     multiple: bool
     default: Any
-    choices: builtins.list[Any] | None
+    choices: list[Any] | None
     help: str | None
 
 
@@ -187,7 +187,7 @@ class PipelineVersion:
     external_link: str | None
     created_at: datetime
     timeout: int | None
-    parameters: builtins.list[PipelineParameter]
+    parameters: list[PipelineParameter]
     config: dict[str, Any]
     id: str
 
@@ -331,10 +331,17 @@ class Pipelines:
         Raises:
             NotFoundError: The version no longer exists.
         """
+        files: builtins.list[SourceFile] = []
         with zipfile.ZipFile(io.BytesIO(self.source(version))) as archive:
-            return [
-                _source_file(archive, entry) for entry in archive.infolist() if not entry.is_dir()
-            ]
+            for entry in archive.infolist():
+                if entry.is_dir():
+                    continue
+                try:
+                    text: str | None = archive.read(entry).decode("utf-8")
+                except UnicodeDecodeError:
+                    text = None
+                files.append(SourceFile(path=entry.filename, size=entry.file_size, text=text))
+        return files
 
     def create(
         self,
@@ -348,7 +355,7 @@ class Pipelines:
     ) -> PipelineVersion:
         """Create a pipeline from the code in the directory `source`.
 
-        OpenHEXA derives the pipeline code from `name`. See `deploy` for the files sent.
+        OpenHEXA derives the pipeline code from `name`. See `source_files` for the files sent.
 
         Args:
             name: Name of the pipeline.
@@ -363,6 +370,7 @@ class Pipelines:
 
         Raises:
             InvalidInputError: `source` is not a pipeline directory.
+            NotFoundError: The workspace does not exist or the token cannot access it.
             PermissionDeniedError: The token may not create pipelines.
             APIError: OpenHEXA rejected the code, with the reason in the message.
         """
@@ -570,17 +578,17 @@ def package_pipeline(source: Path) -> tuple[str, int | None]:
     """
     entrypoint = source / "pipeline.py"
     files = source_files(source)
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-        for path in files:
-            archive.write(path, path.relative_to(source).as_posix())
-    encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
     try:
         tree = ast.parse(entrypoint.read_text(encoding="utf-8"), filename=str(entrypoint))
     except SyntaxError as err:
         raise InvalidInputError(
             f"Cannot deploy {entrypoint}: line {err.lineno}: {err.msg}"
         ) from err
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for path in files:
+            archive.write(path, path.relative_to(source).as_posix())
+    encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
     return encoded, _declared_timeout(tree)
 
 
@@ -615,22 +623,12 @@ def _declared_timeout(tree: ast.Module) -> int | None:
             if name != "pipeline":
                 continue
             for keyword in decorator.keywords:
-                if (
-                    keyword.arg == "timeout"
-                    and isinstance(keyword.value, ast.Constant)
-                    and isinstance(keyword.value.value, int)
-                ):
-                    return keyword.value.value
+                if keyword.arg != "timeout" or not isinstance(keyword.value, ast.Constant):
+                    continue
+                val = keyword.value.value
+                if isinstance(val, int) and not isinstance(val, bool):
+                    return val
     return None
-
-
-def _source_file(archive: zipfile.ZipFile, entry: zipfile.ZipInfo) -> SourceFile:
-    content = archive.read(entry)
-    try:
-        text = content.decode("utf-8")
-    except UnicodeDecodeError:
-        text = None
-    return SourceFile(path=entry.filename, size=entry.file_size, text=text)
 
 
 def _pipeline(data: dict[str, Any]) -> Pipeline:

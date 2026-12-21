@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 from mcp.server.mcpserver import MCPServer
 from pydantic import BaseModel, Field, JsonValue
 
-from openhexa.companion import Client, Dataset, DatasetVersion, QueryResult, SavedQuerySummary
+from openhexa.companion import Client, Dataset, DatasetVersion, SavedQuerySummary
 from openhexa.companion.server.tools import (
     DEFAULT_LIST_LIMIT,
     READ_ONLY,
@@ -183,7 +183,7 @@ def register(server: MCPServer, access: Access) -> None:
         items = await access.run(workspace, lambda client: client.datasets.list())
         return DatasetList(
             workspace=workspace,
-            datasets=[_dataset_summary(workspace, d) for d in items[:limit]],
+            datasets=[DatasetSummary(**_dataset_fields(workspace, d)) for d in items[:limit]],
             total_datasets=len(items),
             note=truncation_note(len(items), limit, "datasets"),
         )
@@ -218,11 +218,24 @@ def register(server: MCPServer, access: Access) -> None:
                 selected = versions[0]
             else:
                 return item, versions, None, None
-            return item, versions, *_readme(client, selected)
+            readme_file = client.datasets.find_file(selected, README_PATH)
+            if readme_file is None or readme_file.size == 0:
+                return item, versions, None, None
+            with client.datasets.read(
+                readme_file, length=min(readme_file.size, README_MAX_BYTES)
+            ) as stream:
+                text = stream.read().decode("utf-8", errors="replace")
+            if readme_file.size <= README_MAX_BYTES:
+                return item, versions, text, None
+            cut = (
+                f"The readme is cut after {README_MAX_BYTES} bytes. Read the whole of it through "
+                f"openhexa_get_dataset_file_urls with paths=['{README_PATH}'] and the same version."
+            )
+            return item, versions, text, cut
 
         item, versions, readme, readme_note = await access.run(workspace, read)
         return DatasetWithVersions(
-            **_dataset_summary(workspace, item).model_dump(),
+            **_dataset_fields(workspace, item),
             workspace=workspace,
             description=item.description,
             attributes=item.attributes,
@@ -388,7 +401,46 @@ def register(server: MCPServer, access: Access) -> None:
         result = await access.run(
             workspace, lambda client: client.database.query(sql, max_rows=max_rows)
         )
-        return _query_rows(workspace, result)
+        cut_values = False
+        rows: list[list[Any]] = []
+        length = 0
+        for row in result.rows:
+            fitted: list[Any] = []
+            for value in row:
+                if isinstance(value, str) and len(value) > MAX_CELL_LENGTH:
+                    fitted.append(value[:MAX_CELL_LENGTH] + CUT_MARKER)
+                    cut_values = True
+                else:
+                    fitted.append(value)
+            length += len(json.dumps(fitted, ensure_ascii=False))
+            if length > MAX_RESULT_LENGTH:
+                break
+            rows.append(fitted)
+        dropped = len(rows) < len(result.rows)
+        notes = []
+        if dropped:
+            notes.append(
+                f"Showing {len(rows)} of the {len(result.rows)} rows returned: the result was too "
+                "large. Selecting fewer columns or rows, or aggregating, returns the rest."
+            )
+        if result.truncated:
+            notes.append(
+                "The query has more rows than returned, so this result is incomplete. Aggregating "
+                "in SQL or a higher max_rows returns more."
+            )
+        if cut_values:
+            notes.append(
+                f"Text values longer than {MAX_CELL_LENGTH} characters were cut and end with "
+                f"'{CUT_MARKER}'. Selecting a substring reads the rest."
+            )
+        return QueryRows(
+            workspace=workspace,
+            columns=result.columns,
+            rows=rows,
+            row_count=len(rows),
+            truncated=dropped or result.truncated or cut_values,
+            note=join_notes(*notes),
+        )
 
     @server.tool(
         name="openhexa_list_saved_queries",
@@ -408,7 +460,10 @@ def register(server: MCPServer, access: Access) -> None:
         most recently updated first. shared is false for a query only its author sees.
         """
         items = await access.run(workspace, lambda client: client.saved_queries.list(search))
-        return SavedQueryList(workspace=workspace, queries=[_saved_query_item(q) for q in items])
+        return SavedQueryList(
+            workspace=workspace,
+            queries=[SavedQueryItem(**_saved_query_fields(q)) for q in items],
+        )
 
     @server.tool(
         name="openhexa_get_saved_query",
@@ -430,23 +485,7 @@ def register(server: MCPServer, access: Access) -> None:
         openhexa_query_database runs the SQL.
         """
         item = await access.run(workspace, lambda client: client.saved_queries.get(query))
-        return SavedQueryDetails(
-            **_saved_query_item(item).model_dump(), workspace=workspace, sql=item.sql
-        )
-
-
-def _readme(client: Client, version: DatasetVersion) -> tuple[str | None, str | None]:
-    file = client.datasets.find_file(version, README_PATH)
-    if file is None or file.size == 0:
-        return None, None
-    with client.datasets.read(file, length=min(file.size, README_MAX_BYTES)) as stream:
-        text = stream.read().decode("utf-8", errors="replace")
-    if file.size <= README_MAX_BYTES:
-        return text, None
-    return text, (
-        f"The readme is cut after {README_MAX_BYTES} bytes. Read the whole of it through "
-        f"openhexa_get_dataset_file_urls with paths=['{README_PATH}'] and the same version."
-    )
+        return SavedQueryDetails(**_saved_query_fields(item), workspace=workspace, sql=item.sql)
 
 
 def _find_version(client: Client, dataset: str, version: str | None) -> DatasetVersion:
@@ -457,64 +496,21 @@ def _find_version(client: Client, dataset: str, version: str | None) -> DatasetV
     return client.datasets.version(dataset, version)
 
 
-def _dataset_summary(workspace: str, dataset: Dataset) -> DatasetSummary:
-    return DatasetSummary(
-        dataset=dataset.slug if dataset.workspace == workspace else dataset.reference,
-        name=dataset.name,
-        owner_workspace=dataset.workspace,
-        latest_version=dataset.latest_version,
-    )
+def _dataset_fields(workspace: str, dataset: Dataset) -> dict[str, Any]:
+    return {
+        "dataset": dataset.slug if dataset.workspace == workspace else dataset.reference,
+        "name": dataset.name,
+        "owner_workspace": dataset.workspace,
+        "latest_version": dataset.latest_version,
+    }
 
 
-def _query_rows(workspace: str, result: QueryResult) -> QueryRows:
-    cut_values = False
-    rows: list[list[Any]] = []
-    length = 0
-    for row in result.rows:
-        fitted = [
-            value[:MAX_CELL_LENGTH] + CUT_MARKER
-            if isinstance(value, str) and len(value) > MAX_CELL_LENGTH
-            else value
-            for value in row
-        ]
-        cut_values = cut_values or fitted != row
-        length += len(json.dumps(fitted, ensure_ascii=False))
-        if length > MAX_RESULT_LENGTH:
-            break
-        rows.append(fitted)
-    dropped = len(rows) < len(result.rows)
-    notes = []
-    if dropped:
-        notes.append(
-            f"Showing {len(rows)} of the {len(result.rows)} rows returned: the result was too "
-            "large. Selecting fewer columns or rows, or aggregating, returns the rest."
-        )
-    if result.truncated:
-        notes.append(
-            "The query has more rows than returned, so this result is incomplete. Aggregating "
-            "in SQL or a higher max_rows returns more."
-        )
-    if cut_values:
-        notes.append(
-            f"Text values longer than {MAX_CELL_LENGTH} characters were cut and end with "
-            f"'{CUT_MARKER}'. Selecting a substring reads the rest."
-        )
-    return QueryRows(
-        workspace=workspace,
-        columns=result.columns,
-        rows=rows,
-        row_count=len(rows),
-        truncated=dropped or result.truncated or cut_values,
-        note=join_notes(*notes),
-    )
-
-
-def _saved_query_item(query: SavedQuerySummary) -> SavedQueryItem:
-    return SavedQueryItem(
-        query=query.slug,
-        name=query.name,
-        description=query.description,
-        shared=query.shared,
-        author=query.author,
-        updated_at=query.updated_at,
-    )
+def _saved_query_fields(query: SavedQuerySummary) -> dict[str, Any]:
+    return {
+        "query": query.slug,
+        "name": query.name,
+        "description": query.description,
+        "shared": query.shared,
+        "author": query.author,
+        "updated_at": query.updated_at,
+    }

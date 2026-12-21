@@ -55,13 +55,85 @@ CONNECTION_TYPENAMES = {
 # Seconds to wait for OpenHEXA to answer a forwarded request.
 FORWARD_TIMEOUT = 120
 OK = {"success": True, "errors": []}
+# Sentinel returned by `on_*` handlers to forward a field to OpenHEXA instead of answering locally.
+_UNHANDLED = object()
 
 
-class RefusedError(Exception):
+class LocalServer(ThreadingHTTPServer):
+    """The local API, on a free port of the loopback interface."""
+
+    daemon_threads = True
+
+    def __init__(self, settings: dict[str, Any], workspace: Path, files: Path) -> None:
+        super().__init__(("127.0.0.1", 0), _Handler)
+        self.url = f"http://127.0.0.1:{self.server_port}"
+        # Only token the server accepts, given to the pipeline instead of the real one.
+        self.run_token = secrets.token_urlsafe(32)
+        self.router = _Router(settings, workspace, files, self.url)
+
+
+def main() -> int:
+    """Start the local API stand-in, run the pipeline entrypoint, and record its summary."""
+    settings = json.loads(sys.stdin.readline())
+    sys.stdin.close()
+    server = LocalServer(settings, LOCAL_WORKSPACE, FILES)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    environment = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("HEXA_", "WORKSPACE_"))
+    }
+    environment.update(
+        {
+            "HEXA_ENVIRONMENT": "LOCAL_PIPELINE",
+            "HEXA_SERVER_URL": server.url,
+            "HEXA_TOKEN": server.run_token,
+            "HEXA_WORKSPACE": settings["workspace"],
+            "HEXA_RUN_ID": settings["run_id"],
+            "HEXA_PIPELINE_CODE": settings["pipeline_code"],
+            "HEXA_PIPELINE_NAME": settings["pipeline_code"],
+            "HEXA_PIPELINE_TYPE": "zipFile",
+            # `current_run.add_file_output` builds an output URI from it.
+            "WORKSPACE_BUCKET_NAME": "local",
+            "PYTHONUNBUFFERED": "1",
+        }
+    )
+    config = base64.b64encode(json.dumps(settings["parameters"]).encode()).decode()
+    started = time.monotonic()
+    # Own session so signals reach the pipeline process (entrypoint.sh does not forward them).
+    child = subprocess.Popen(
+        [ENTRYPOINT, "pipeline", "run", f"--config={config}"],
+        cwd="/home/jovyan",
+        env=environment,
+        stdin=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+    def forward(signum: int, _frame: object) -> None:
+        try:
+            os.killpg(child.pid, signum)
+        except ProcessLookupError:
+            pass
+
+    signal.signal(signal.SIGINT, forward)
+    signal.signal(signal.SIGTERM, forward)
+    code = child.wait()
+    code = code if code >= 0 else 128 - code
+    summary = {
+        **server.router.summary,
+        "exit_code": code,
+        "duration_seconds": round(time.monotonic() - started, 1),
+    }
+    SUMMARY.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    server.shutdown()
+    return code
+
+
+class _RefusedError(Exception):
     """A request the local server will not answer or forward."""
 
 
-class Field:
+class _Field:
     """A root field of a request, with its arguments and those of its nested fields."""
 
     def __init__(self, node: FieldNode, variables: dict[str, Any]) -> None:
@@ -72,37 +144,15 @@ class Field:
         stack = [node]
         while stack:
             current = stack.pop()
-            for child in current.selection_set.selections if current.selection_set else ():
+            if not current.selection_set:
+                continue
+            for child in current.selection_set.selections:
                 if isinstance(child, FieldNode):
                     self.nested.setdefault(child.name.value, _arguments(child, variables))
                     stack.append(child)
 
 
-def read_request(body: dict[str, Any]) -> tuple[str, list[Field]]:
-    """Return the operation type and root fields of a request holding one operation."""
-    try:
-        document = parse(body.get("query") or "")
-    except GraphQLError as err:
-        raise RefusedError(f"the request is not valid GraphQL ({err.message})") from None
-    operations = [d for d in document.definitions if isinstance(d, OperationDefinitionNode)]
-    if len(operations) != 1:
-        raise RefusedError("the request must hold exactly one operation")
-    selections = operations[0].selection_set.selections
-    if not all(isinstance(s, FieldNode) for s in selections):
-        raise RefusedError("the request uses fragments at its root")
-    variables = body.get("variables") or {}
-    fields = [Field(s, variables) for s in selections if isinstance(s, FieldNode)]
-    return operations[0].operation.value, fields
-
-
-def natural_key(name: str) -> list[Any]:
-    """Sort key putting `v2` before `v10`; dates sort as text."""
-    return [
-        (0, int(part)) if part.isdigit() else (1, part.lower()) for part in re.split(r"(\d+)", name)
-    ]
-
-
-class Router:
+class _Router:
     """Answers each GraphQL request locally, forwards it to OpenHEXA, or refuses it."""
 
     def __init__(self, settings: dict[str, Any], workspace: Path, files: Path, url: str) -> None:
@@ -122,11 +172,11 @@ class Router:
     def handle(self, body: dict[str, Any]) -> tuple[int, bytes]:
         """Return the HTTP status and JSON body answering a GraphQL request."""
         try:
-            kind, fields = read_request(body)
-        except RefusedError as err:
+            kind, fields = _read_request(body)
+        except _RefusedError as err:
             return _refused_request(str(err))
         answers = [self.answer(field) for field in fields]
-        local = [answer for answer in answers if answer is not None]
+        local = [answer for answer in answers if answer is not _UNHANDLED]
         if not local:
             return self.forward_or_refuse(kind, fields, body)
         if len(fields) > 1:
@@ -134,18 +184,18 @@ class Router:
                 "it mixes fields answered from the local copy with others; send them in "
                 "separate requests"
             )
-        return _json({"data": {fields[0].alias: local[0]["value"]}})
+        return _json({"data": {fields[0].alias: local[0]}})
 
-    def answer(self, field: Field) -> dict[str, Any] | None:
+    def answer(self, field: _Field) -> object:
         handler = getattr(self, f"on_{field.name}", None)
-        return handler(field) if handler else None
+        return handler(field) if handler else _UNHANDLED
 
     def record(self, key: str, item: object) -> None:
         with self.lock:
             self.summary[key].append(item)
 
     def forward_or_refuse(
-        self, kind: str, fields: list[Field], body: dict[str, Any]
+        self, kind: str, fields: list[_Field], body: dict[str, Any]
     ) -> tuple[int, bytes]:
         names = ", ".join(field.name for field in fields)
         writes = kind != "query" and not {f.name for f in fields} <= READ_MUTATIONS
@@ -197,7 +247,13 @@ class Router:
 
     def versions(self, slug: str) -> list[Path]:
         paths = [p for p in (self.datasets / slug).iterdir() if p.is_dir()]
-        return sorted(paths, key=lambda p: natural_key(p.name))
+        return sorted(
+            paths,
+            key=lambda path: [
+                (0, int(part)) if part.isdigit() else (1, part.lower())
+                for part in re.split(r"(\d+)", path.name)
+            ],
+        )
 
     def version_data(self, path: Path) -> dict[str, Any]:
         return {
@@ -239,84 +295,80 @@ class Router:
         items += [{"id": f"local:link:{s}", "dataset": self.dataset_data(s)} for s in local]
         workspace["datasets"]["items"] = items
 
-    def on_logPipelineMessage(self, field: Field) -> dict[str, Any]:
+    def on_logPipelineMessage(self, field: _Field) -> object:
         data = field.arguments["input"]
         level, message = data.get("priority", "INFO"), str(data.get("message", ""))
         self.record("messages", {"priority": level, "message": message})
         now = datetime.now(UTC).replace(microsecond=0).isoformat()
         print(f"{now} {level} {message}", flush=True)
-        return {"value": OK}
+        return OK
 
-    def on_addPipelineOutput(self, field: Field) -> dict[str, Any]:
+    def on_addPipelineOutput(self, field: _Field) -> object:
         data = field.arguments["input"]
         if data.get("type") == "file":
             path = _inside(self.files, data.get("name"))
             if path is None or not path.exists():
-                return {"value": {"success": False, "errors": ["FILE_NOT_FOUND"]}}
+                return {"success": False, "errors": ["FILE_NOT_FOUND"]}
         self.record("outputs", {"type": data.get("type"), "name": data.get("name")})
-        return {"value": OK}
+        return OK
 
-    def on_updatePipelineHeartbeat(self, _field: Field) -> dict[str, Any]:
-        return {"value": OK}
+    def on_updatePipelineHeartbeat(self, _field: _Field) -> object:
+        return OK
 
-    def on_getFileByPath(self, field: Field) -> dict[str, Any]:
+    def on_getFileByPath(self, field: _Field) -> object:
         path = _inside(self.files, field.arguments.get("path"))
         if path is None or not path.exists():
-            return {"value": None}
+            return None
         key = path.relative_to(self.files.resolve()).as_posix()
         return {
-            "value": {
-                "key": key,
-                "name": path.name,
-                "path": key,
-                "size": path.stat().st_size if path.is_file() else None,
-                "type": "FILE" if path.is_file() else "DIRECTORY",
-                "updatedAt": _timestamp(path),
-            }
+            "key": key,
+            "name": path.name,
+            "path": key,
+            "size": path.stat().st_size if path.is_file() else None,
+            "type": "FILE" if path.is_file() else "DIRECTORY",
+            "updatedAt": _timestamp(path),
         }
 
-    def on_connectionBySlug(self, field: Field) -> dict[str, Any] | None:
+    def on_connectionBySlug(self, field: _Field) -> object:
         slug = field.arguments.get("connectionSlug")
         if field.arguments.get("workspaceSlug") != self.settings["workspace"] or not _is_name(slug):
-            return None
+            return _UNHANDLED
         path = self.connections / f"{slug}.json"
         if not path.is_file():
-            return None
+            return _UNHANDLED
         data = json.loads(path.read_text(encoding="utf-8"))
         kind = data["type"].upper()
         return {
-            "value": {
-                "__typename": CONNECTION_TYPENAMES[kind],
-                "type": kind,
-                "fields": [{"code": c, "value": v} for c, v in data["fields"].items()],
-            }
+            "__typename": CONNECTION_TYPENAMES[kind],
+            "type": kind,
+            "fields": [{"code": c, "value": v} for c, v in data["fields"].items()],
         }
 
-    def on_datasetLinkBySlug(self, field: Field) -> dict[str, Any] | None:
+    def on_datasetLinkBySlug(self, field: _Field) -> object:
         slug = field.arguments.get("datasetSlug")
         if field.arguments.get("workspaceSlug") != self.settings["workspace"]:
-            return None
+            return _UNHANDLED
         if not self.local_dataset(slug):
-            return None
-        return {"value": {"id": f"local:link:{slug}", "dataset": self.dataset_data(str(slug))}}
+            return _UNHANDLED
+        return {"id": f"local:link:{slug}", "dataset": self.dataset_data(str(slug))}
 
-    def on_dataset(self, field: Field) -> dict[str, Any] | None:
+    def on_dataset(self, field: _Field) -> object:
         parts = _local_id(field.arguments.get("id"), "dataset")
         if parts is None:
-            return None
+            return _UNHANDLED
         if not self.local_dataset(parts[0]):
-            return {"value": None}
+            return None
         data = self.dataset_data(parts[0])
         versions = [self.version_data(p) for p in reversed(self.versions(parts[0]))]
         data["versions"] = _page(versions, field.nested.get("versions", {}))
-        return {"value": data}
+        return data
 
-    def on_datasetVersion(self, field: Field) -> dict[str, Any] | None:
+    def on_datasetVersion(self, field: _Field) -> object:
         if _local_id(field.arguments.get("id"), "version") is None:
-            return None
+            return _UNHANDLED
         version = self.local_version(field.arguments["id"])
         if version is None:
-            return {"value": None}
+            return None
         data = self.version_data(version)
         files = sorted(p for p in version.resolve().rglob("*") if p.is_file())
         data["files"] = _page(
@@ -326,67 +378,65 @@ class Router:
             path = _inside(version, field.nested["fileByName"].get("name"))
             found = path is not None and path.is_file()
             data["fileByName"] = self.file_data(version, path) if path and found else None
-        return {"value": data}
+        return data
 
-    def on_prepareVersionFileDownload(self, field: Field) -> dict[str, Any] | None:
+    def on_prepareVersionFileDownload(self, field: _Field) -> object:
         parts = _local_id(field.arguments["input"].get("fileId"), "file")
         if parts is None:
-            return None
+            return _UNHANDLED
         url = f"{self.url}{LOCAL_FILES_PATH}{urllib.parse.quote('/'.join(parts))}"
-        return {"value": {**OK, "downloadUrl": url}}
+        return {**OK, "downloadUrl": url}
 
-    def on_createDatasetVersion(self, field: Field) -> dict[str, Any] | None:
+    def on_createDatasetVersion(self, field: _Field) -> object:
         data = field.arguments["input"]
         parts = _local_id(data.get("datasetId"), "dataset")
         if parts is None:
-            return None
+            return _UNHANDLED
         name = str(data.get("name", ""))
         if not self.local_dataset(parts[0]):
-            return {"value": {"success": False, "errors": ["DATASET_NOT_FOUND"], "version": None}}
+            return {"success": False, "errors": ["DATASET_NOT_FOUND"], "version": None}
         if not _is_name(name):
-            return {"value": {"success": False, "errors": ["INVALID_NAME"], "version": None}}
+            return {"success": False, "errors": ["INVALID_NAME"], "version": None}
         path = self.datasets / parts[0] / name
         try:
             path.mkdir()
         except FileExistsError:
-            return {"value": {"success": False, "errors": ["DUPLICATE_NAME"], "version": None}}
+            return {"success": False, "errors": ["DUPLICATE_NAME"], "version": None}
         self.record("new_versions", {"dataset": parts[0], "version": name})
-        return {"value": {**OK, "version": self.version_data(path)}}
+        return {**OK, "version": self.version_data(path)}
 
-    def on_generateDatasetUploadUrl(self, field: Field) -> dict[str, Any] | None:
+    def on_generateDatasetUploadUrl(self, field: _Field) -> object:
         data = field.arguments["input"]
         if _local_id(data.get("versionId"), "version") is None:
-            return None
+            return _UNHANDLED
         version = self.local_version(data["versionId"])
         path = _inside(version, data.get("uri")) if version else None
         if path is None:
-            return {"value": {"success": False, "errors": ["INVALID_URI"]}}
+            return {"success": False, "errors": ["INVALID_URI"]}
         if path.exists():
-            return {"value": {"success": False, "errors": ["ALREADY_EXISTS"]}}
+            return {"success": False, "errors": ["ALREADY_EXISTS"]}
         relative = path.relative_to(self.datasets.resolve()).as_posix()
         return {
-            "value": {
-                **OK,
-                "uploadUrl": f"{self.url}{LOCAL_FILES_PATH}{urllib.parse.quote(relative)}",
-                "headers": {"Content-Type": data.get("contentType") or _content_type(path.name)},
-            }
+            **OK,
+            "uploadUrl": f"{self.url}{LOCAL_FILES_PATH}{urllib.parse.quote(relative)}",
+            "headers": {"Content-Type": data.get("contentType") or _content_type(path.name)},
         }
 
-    def on_createDatasetVersionFile(self, field: Field) -> dict[str, Any] | None:
+    def on_createDatasetVersionFile(self, field: _Field) -> object:
         data = field.arguments["input"]
         if _local_id(data.get("versionId"), "version") is None:
-            return None
+            return _UNHANDLED
         version = self.local_version(data["versionId"])
         path = _inside(version, data.get("uri")) if version else None
         if version is None or path is None or not path.is_file():
-            return {"value": {"success": False, "errors": ["FILE_NOT_UPLOADED"], "file": None}}
-        return {"value": {**OK, "file": self.file_data(version, path)}}
+            return {"success": False, "errors": ["FILE_NOT_UPLOADED"], "file": None}
+        return {**OK, "file": self.file_data(version, path)}
 
 
-class Handler(BaseHTTPRequestHandler):
+class _Handler(BaseHTTPRequestHandler):
     """GraphQL at `/graphql/`, and local dataset files at `/local/datasets/`."""
 
-    server: "LocalServer"  # pyrefly: ignore[bad-override-mutable-attribute]
+    server: LocalServer  # pyrefly: ignore[bad-override-mutable-attribute]
     protocol_version = "HTTP/1.1"
 
     def log_message(self, format: str, *args: Any) -> None:
@@ -461,74 +511,21 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(200)
 
 
-class LocalServer(ThreadingHTTPServer):
-    """The local API, on a free port of the loopback interface."""
-
-    daemon_threads = True
-
-    def __init__(self, settings: dict[str, Any], workspace: Path, files: Path) -> None:
-        super().__init__(("127.0.0.1", 0), Handler)
-        self.url = f"http://127.0.0.1:{self.server_port}"
-        # Only token the server accepts, given to the pipeline instead of the real one.
-        self.run_token = secrets.token_urlsafe(32)
-        self.router = Router(settings, workspace, files, self.url)
-
-
-def main() -> int:
-    """Start the local API stand-in, run the pipeline entrypoint, and record its summary."""
-    settings = json.loads(sys.stdin.readline())
-    sys.stdin.close()
-    server = LocalServer(settings, LOCAL_WORKSPACE, FILES)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    environment = {
-        key: value
-        for key, value in os.environ.items()
-        if not key.startswith(("HEXA_", "WORKSPACE_"))
-    }
-    environment.update(
-        {
-            "HEXA_ENVIRONMENT": "LOCAL_PIPELINE",
-            "HEXA_SERVER_URL": server.url,
-            "HEXA_TOKEN": server.run_token,
-            "HEXA_WORKSPACE": settings["workspace"],
-            "HEXA_RUN_ID": settings["run_id"],
-            "HEXA_PIPELINE_CODE": settings["pipeline_code"],
-            "HEXA_PIPELINE_NAME": settings["pipeline_code"],
-            "HEXA_PIPELINE_TYPE": "zipFile",
-            # `current_run.add_file_output` builds an output URI from it.
-            "WORKSPACE_BUCKET_NAME": "local",
-            "PYTHONUNBUFFERED": "1",
-        }
-    )
-    config = base64.b64encode(json.dumps(settings["parameters"]).encode()).decode()
-    started = time.monotonic()
-    # Own session so signals reach the pipeline process (entrypoint.sh does not forward them).
-    child = subprocess.Popen(
-        [ENTRYPOINT, "pipeline", "run", f"--config={config}"],
-        cwd="/home/jovyan",
-        env=environment,
-        stdin=subprocess.DEVNULL,
-        start_new_session=True,
-    )
-
-    def forward(signum: int, _frame: object) -> None:
-        try:
-            os.killpg(child.pid, signum)
-        except ProcessLookupError:
-            pass
-
-    signal.signal(signal.SIGINT, forward)
-    signal.signal(signal.SIGTERM, forward)
-    code = child.wait()
-    code = code if code >= 0 else 128 - code
-    summary = {
-        **server.router.summary,
-        "exit_code": code,
-        "duration_seconds": round(time.monotonic() - started, 1),
-    }
-    SUMMARY.write_text(json.dumps(summary, indent=2), encoding="utf-8")
-    server.shutdown()
-    return code
+def _read_request(body: dict[str, Any]) -> tuple[str, list[_Field]]:
+    """Return the operation type and root fields of a request holding one operation."""
+    try:
+        document = parse(body.get("query") or "")
+    except GraphQLError as err:
+        raise _RefusedError(f"the request is not valid GraphQL ({err.message})") from None
+    operations = [d for d in document.definitions if isinstance(d, OperationDefinitionNode)]
+    if len(operations) != 1:
+        raise _RefusedError("the request must hold exactly one operation")
+    selections = operations[0].selection_set.selections
+    if not all(isinstance(s, FieldNode) for s in selections):
+        raise _RefusedError("the request uses fragments at its root")
+    variables = body.get("variables") or {}
+    fields = [_Field(s, variables) for s in selections if isinstance(s, FieldNode)]
+    return operations[0].operation.value, fields
 
 
 def _arguments(node: FieldNode, variables: dict[str, Any]) -> dict[str, Any]:

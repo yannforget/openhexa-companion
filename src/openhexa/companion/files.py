@@ -15,6 +15,7 @@ from openhexa.companion.transport import (
     Transport,
     format_options,
     guess_content_type,
+    validate_range,
     workspace_not_found,
 )
 
@@ -140,9 +141,12 @@ class Files:
         """Stream the bytes of the file at `path`, or `length` bytes from `offset`.
 
         Raises:
+            InvalidInputError: `offset` is negative or `length` is below 1.
             NotFoundError: There is no file at `path`.
             PermissionDeniedError: The token may not download workspace files.
         """
+        what = f"'{path}' of the files of workspace '{self._workspace}'"
+        validate_range(offset, length, what=what)
         result = self._transport.mutate(
             "prepareObjectDownload",
             {"workspaceSlug": self._workspace, "objectKey": path, "forceAttachment": False},
@@ -150,7 +154,6 @@ class Files:
             action=f"read '{path}' from the files of workspace '{self._workspace}'",
             reasons=FILE_ERRORS,
         )
-        what = f"'{path}' of the files of workspace '{self._workspace}'"
         with self._transport.download(
             result["downloadUrl"], what=what, offset=offset, length=length
         ) as stream:

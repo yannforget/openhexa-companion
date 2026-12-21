@@ -39,6 +39,7 @@ TOOL_AREAS = {
 
 
 def cli_reference() -> str:
+    """Render the Markdown CLI reference for `docs/cli.md`."""
     root = click.Context(cli, info_name="hexa")
     lines = [
         NOTICE,
@@ -60,6 +61,28 @@ def cli_reference() -> str:
     ]
     for name, command in cli.commands.items():
         lines += _command(command, click.Context(command, info_name=name, parent=root), 2)
+    return _finish(lines)
+
+
+def mcp_reference() -> str:
+    """Render the Markdown MCP tool reference for `docs/mcp-tools.md`."""
+    tools = _tools()
+    lines = [
+        NOTICE,
+        "",
+        "# MCP tool reference",
+        "",
+        "Every tool of the MCP server, with the description AI clients see. Tools marked",
+        "**write** change the workspace; the others only read. See [MCP](mcp.md) for how",
+        "access works.",
+        "",
+        *[f"- [{area}](#{area.lower().replace(' ', '-')})" for area in TOOL_AREAS],
+    ]
+    for area in TOOL_AREAS:
+        lines += ["", f"## {area}"]
+        for tool in tools:
+            if _area(tool.name) == area:
+                lines += _tool(tool)
     return _finish(lines)
 
 
@@ -91,32 +114,15 @@ def _options(command: click.Command, ctx: click.Context) -> list[str]:
     return lines
 
 
-def mcp_reference() -> str:
-    tools = _tools()
-    lines = [
-        NOTICE,
-        "",
-        "# MCP tool reference",
-        "",
-        "Every tool of the MCP server, with the description AI clients see. Tools marked",
-        "**write** change the workspace; the others only read. See [MCP](mcp.md) for how",
-        "access works.",
-        "",
-        *[f"- [{area}](#{area.lower()})" for area in TOOL_AREAS],
-    ]
-    for area in TOOL_AREAS:
-        lines += ["", f"## {area}"]
-        for tool in tools:
-            if _area(tool.name) == area:
-                lines += _tool(tool)
-    return _finish(lines)
-
-
 def _tools() -> list[Tool]:
     config = Config("http://localhost", "http://localhost", "x" * 32, ":memory:")
     server = MCPServer(name="reference")
-    register_tools(server, Access(config, Store(":memory:", config.fernet_key()), None))
-    tools = asyncio.run(server.list_tools())
+    store = Store(":memory:", config.fernet_key())
+    try:
+        register_tools(server, Access(config, store, None))
+        tools = asyncio.run(server.list_tools())
+    finally:
+        store.close()
     if unplaced := [tool.name for tool in tools if _area(tool.name) is None]:
         raise SystemExit(f"Add these tools to TOOL_AREAS: {', '.join(unplaced)}")
     return sorted(tools, key=lambda tool: not _read_only(tool))

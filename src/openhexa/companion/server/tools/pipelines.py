@@ -248,7 +248,7 @@ def register(server: MCPServer, access: Access) -> None:
         )
         return PipelineList(
             workspace=workspace,
-            pipelines=[_pipeline(p) for p in items[:limit]],
+            pipelines=[PipelineSummary(**_pipeline_fields(p)) for p in items[:limit]],
             total_pipelines=len(items),
             note=truncation_note(len(items), limit, "pipelines"),
         )
@@ -287,11 +287,32 @@ def register(server: MCPServer, access: Access) -> None:
             return found, versions, _find_version(client, pipeline, version, versions)
 
         found, versions, selected = await access.run(workspace, read)
+        selected_details = None
+        if selected is not None:
+            secrets = _secret_codes(selected)
+            selected_details = VersionDetails(
+                **_version_fields(selected),
+                timeout=selected.timeout,
+                parameters=[
+                    ParameterInfo(
+                        code=p.code,
+                        name=p.name,
+                        type=p.type,
+                        required=p.required,
+                        multiple=p.multiple,
+                        default=SECRET_MASK if p.code in secrets and p.default else p.default,
+                        choices=p.choices,
+                        help=p.help,
+                    )
+                    for p in selected.parameters
+                ],
+                configured_values=_mask(selected.config, secrets),
+            )
         return PipelineDetails(
-            **_pipeline(found).model_dump(),
+            **_pipeline_fields(found),
             workspace=workspace,
-            selected_version=_version_details(selected) if selected else None,
-            versions=[_version_summary(v) for v in versions[:version_limit]],
+            selected_version=selected_details,
+            versions=[VersionSummary(**_version_fields(v)) for v in versions[:version_limit]],
             total_versions=len(versions),
             note=truncation_note(len(versions), version_limit, "versions", "version_limit"),
         )
@@ -360,7 +381,10 @@ def register(server: MCPServer, access: Access) -> None:
 
         def read(client: Client) -> tuple[Run, set[str]]:
             found = client.runs.get(run)
-            return found, _run_secret_codes(client, found)
+            if found.version_id is None:
+                return found, set()
+            run_version = client.pipelines.version(found.pipeline, version_id=found.version_id)
+            return found, _secret_codes(run_version)
 
         found, secrets = await access.run(workspace, read)
         messages = found.messages[-message_limit:]
@@ -428,6 +452,14 @@ def register(server: MCPServer, access: Access) -> None:
         total = len(logs)
         start = max(0, total - length) if offset is None else min(offset, total)
         end = min(start + length, total)
+        note_parts = []
+        if start > 0:
+            note_parts.append(
+                f"Characters before {start} are not shown: call again with "
+                f"offset={max(0, start - length)} to read the previous part."
+            )
+        if end < total:
+            note_parts.append(f"Characters from {end} are not shown: call again with offset={end}.")
         return RunLogs(
             workspace=workspace,
             run=found.id,
@@ -435,7 +467,7 @@ def register(server: MCPServer, access: Access) -> None:
             logs=logs[start:end],
             offset=start,
             total_length=total,
-            note=_log_note(start, end, total, length),
+            note=" ".join(note_parts) or None,
         )
 
     @server.tool(
@@ -515,7 +547,7 @@ def register(server: MCPServer, access: Access) -> None:
         items = await access.run(workspace, lambda client: client.webapps.list())
         return WebappList(
             workspace=workspace,
-            webapps=[_webapp_summary(w) for w in items[:limit]],
+            webapps=[WebappSummary(**_webapp_fields(w)) for w in items[:limit]],
             total_webapps=len(items),
             note=truncation_note(len(items), limit, "webapps"),
         )
@@ -560,8 +592,14 @@ def register(server: MCPServer, access: Access) -> None:
             return found, files, versions
 
         found, files, versions = await access.run(workspace, read)
+        version_note = (
+            f"Showing the latest {version_limit} versions; there are older ones. Call "
+            "again with a higher version_limit to see them."
+            if len(versions) > version_limit
+            else None
+        )
         return WebappDetails(
-            **_webapp_summary(found).model_dump(),
+            **_webapp_fields(found),
             workspace=workspace,
             description=found.description,
             scopes=found.scopes,
@@ -576,10 +614,7 @@ def register(server: MCPServer, access: Access) -> None:
             ],
             note=join_notes(
                 truncation_note(len(files), file_limit, "files", "file_limit"),
-                f"Showing the latest {version_limit} versions; there are older ones. Call "
-                "again with a higher version_limit to see them."
-                if len(versions) > version_limit
-                else None,
+                version_note,
             ),
         )
 
@@ -595,56 +630,28 @@ def _find_version(
     return client.pipelines.version(pipeline, version)
 
 
-def _pipeline(pipeline: Pipeline) -> PipelineSummary:
-    return PipelineSummary(
-        pipeline=pipeline.code,
-        name=pipeline.name,
-        description=pipeline.description,
-        type=pipeline.type,
-        schedule=pipeline.schedule,
-        latest_version=pipeline.current_version,
-    )
+def _pipeline_fields(pipeline: Pipeline) -> dict[str, Any]:
+    return {
+        "pipeline": pipeline.code,
+        "name": pipeline.name,
+        "description": pipeline.description,
+        "type": pipeline.type,
+        "schedule": pipeline.schedule,
+        "latest_version": pipeline.current_version,
+    }
 
 
-def _version_summary(version: PipelineVersion) -> VersionSummary:
-    return VersionSummary(
-        version=version.label,
-        version_id=version.id,
-        description=version.description,
-        created_at=version.created_at,
-    )
-
-
-def _version_details(version: PipelineVersion) -> VersionDetails:
-    secrets = _secret_codes(version)
-    return VersionDetails(
-        **_version_summary(version).model_dump(),
-        timeout=version.timeout,
-        parameters=[
-            ParameterInfo(
-                code=p.code,
-                name=p.name,
-                type=p.type,
-                required=p.required,
-                multiple=p.multiple,
-                default=SECRET_MASK if p.code in secrets and p.default else p.default,
-                choices=p.choices,
-                help=p.help,
-            )
-            for p in version.parameters
-        ],
-        configured_values=_mask(version.config, secrets),
-    )
+def _version_fields(version: PipelineVersion) -> dict[str, Any]:
+    return {
+        "version": version.label,
+        "version_id": version.id,
+        "description": version.description,
+        "created_at": version.created_at,
+    }
 
 
 def _secret_codes(version: PipelineVersion) -> set[str]:
     return {p.code for p in version.parameters if p.type == SECRET_TYPE}
-
-
-def _run_secret_codes(client: Client, run: Run) -> set[str]:
-    if run.version_id is None:
-        return set()
-    return _secret_codes(client.pipelines.version(run.pipeline, version_id=run.version_id))
 
 
 def _mask(values: dict[str, Any], secrets: set[str]) -> dict[str, Any]:
@@ -667,23 +674,11 @@ def _run_fields(run: Run) -> dict[str, Any]:
     }
 
 
-def _log_note(start: int, end: int, total: int, length: int) -> str | None:
-    parts = []
-    if start > 0:
-        parts.append(
-            f"Characters before {start} are not shown: call again with "
-            f"offset={max(0, start - length)} to read the previous part."
-        )
-    if end < total:
-        parts.append(f"Characters from {end} are not shown: call again with offset={end}.")
-    return " ".join(parts) or None
-
-
-def _webapp_summary(webapp: Webapp) -> WebappSummary:
-    return WebappSummary(
-        webapp=webapp.slug,
-        name=webapp.name,
-        type=webapp.type,
-        url=webapp.url,
-        public=webapp.public,
-    )
+def _webapp_fields(webapp: Webapp) -> dict[str, Any]:
+    return {
+        "webapp": webapp.slug,
+        "name": webapp.name,
+        "type": webapp.type,
+        "url": webapp.url,
+        "public": webapp.public,
+    }
