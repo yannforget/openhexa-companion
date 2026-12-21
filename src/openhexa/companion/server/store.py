@@ -1,8 +1,15 @@
 """SQLite store for OAuth state, workspace tokens, permission levels and CLI sessions.
 
-Secrets issued by the service (request IDs, authorization codes, OAuth tokens, browser
-sessions and CLI session tokens) are stored only as SHA-256 hashes. OpenHEXA workspace
-tokens are encrypted at rest with Fernet.
+All server state lives in one SQLite database (serialized with a lock):
+
+  clients, pending_authorizations, authorization_codes, access_tokens, refresh_tokens
+      ──▶ OAuth 2.1 flow state (secrets stored only as SHA-256 hashes)
+  grants, grant_workspaces, user_workspaces
+      ──▶ per-client workspace access levels + Fernet-encrypted OpenHEXA tokens
+  sessions
+      ──▶ browser sessions for the `/account` web UI (hashed IDs)
+  cli_sessions
+      ──▶ short-lived `hcs_*` bearer tokens for the `/graphql/` CLI proxy (hashed)
 """
 
 import hashlib
@@ -11,7 +18,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from collections.abc import Collection, Generator, Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -20,7 +27,6 @@ from cryptography.fernet import Fernet
 
 from openhexa.companion.server.config import DEFAULT_LEVEL, Level
 
-SCHEMA_VERSION = 2
 PENDING_AUTHORIZATION_LIFETIME = 10 * 60
 AUTHORIZATION_CODE_LIFETIME = 5 * 60
 ACCESS_TOKEN_LIFETIME = 60 * 60
@@ -253,7 +259,7 @@ class Store:
         self._lock = threading.Lock()
         self._fernet = Fernet(fernet_key)
         with self._transaction() as conn:
-            _init_schema(conn)
+            conn.executescript(SCHEMA)
 
     def close(self) -> None:
         self._conn.close()
@@ -543,41 +549,37 @@ class Store:
     def set_grant_workspaces(
         self,
         user_id: str,
-        grant_ids: Collection[str],
-        slugs: Collection[str],
-        access: Mapping[tuple[str, str], Level],
+        grant_id: str,
+        workspaces: Mapping[str, Level | None],
     ) -> None:
-        """Set workspace access levels for the given grants and workspaces.
+        """Update workspace access levels for one active grant owned by `user_id`.
 
-        Only `(grant_id, slug)` pairs within `grant_ids x slugs` owned by `user_id` change.
-        Pairs omitted from `access` lose access.
+        Only slugs owned by `user_id` change; mapping a slug to `None` revokes access.
         """
         now = int(time.time())
         with self._transaction() as conn:
-            owned_grants = {
-                row["grant_id"]
-                for row in conn.execute(
-                    "SELECT grant_id FROM grants WHERE user_id = ? AND revoked_at IS NULL "
-                    "AND last_used_at > ?",
-                    (user_id, now - IDLE_LIFETIME),
-                )
-            }
+            grant = conn.execute(
+                "SELECT 1 FROM grants WHERE grant_id = ? AND user_id = ? "
+                "AND revoked_at IS NULL AND last_used_at > ?",
+                (grant_id, user_id, now - IDLE_LIFETIME),
+            ).fetchone()
+            if grant is None:
+                return
             owned_slugs = {
                 row["slug"]
                 for row in conn.execute(
                     "SELECT slug FROM user_workspaces WHERE user_id = ?", (user_id,)
                 )
             }
-            pairs = [
+            to_delete = [
                 (grant_id, slug)
-                for grant_id in set(grant_ids) & owned_grants
-                for slug in set(slugs) & owned_slugs
+                for slug, level in workspaces.items()
+                if slug in owned_slugs and level is None
             ]
-            to_delete = [pair for pair in pairs if pair not in access]
             to_upsert = [
-                (grant_id, slug, access[(grant_id, slug)].value)
-                for grant_id, slug in pairs
-                if (grant_id, slug) in access
+                (grant_id, slug, level.value)
+                for slug, level in workspaces.items()
+                if slug in owned_slugs and level is not None
             ]
             conn.executemany(
                 "DELETE FROM grant_workspaces WHERE grant_id = ? AND slug = ?", to_delete
@@ -821,52 +823,6 @@ _TOKEN_QUERIES = {
     """
     for table in ("access_tokens", "refresh_tokens")
 }
-
-
-def _init_schema(conn: sqlite3.Connection) -> None:
-    """Create tables if needed and migrate older companion databases to `SCHEMA_VERSION`."""
-    version = int(conn.execute("PRAGMA user_version").fetchone()[0])
-    if version < SCHEMA_VERSION:
-        _migrate_to_levels(conn)
-    conn.executescript(SCHEMA)
-    if version < SCHEMA_VERSION:
-        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-
-
-def _migrate_to_levels(conn: sqlite3.Connection) -> None:
-    """Upgrade v0 (no permission column) and v1 (comma-separated capabilities) tables to `level`."""
-    migrations = (
-        ("grant_workspaces", DEFAULT_LEVEL, ("grant_id", "slug")),
-        ("cli_sessions", Level.READ_ONLY, ("session_id",)),
-    )
-    for table, default_level, key_cols in migrations:
-        cols = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
-        if not cols or "level" in cols:
-            continue
-        conn.execute(
-            f"ALTER TABLE {table} ADD COLUMN level TEXT NOT NULL DEFAULT '{default_level.value}'"
-        )
-        if "capabilities" not in cols:
-            continue
-        select_cols = ", ".join((*key_cols, "capabilities"))
-        where = " AND ".join(f"{col} = ?" for col in key_cols)
-        rows = conn.execute(f"SELECT {select_cols} FROM {table}").fetchall()
-        conn.executemany(
-            f"UPDATE {table} SET level = ? WHERE {where}",
-            [
-                (_level_from_capabilities(row["capabilities"]).value, *(row[c] for c in key_cols))
-                for row in rows
-            ],
-        )
-
-
-def _level_from_capabilities(raw: str) -> Level:
-    caps = {part.strip() for part in raw.split(",") if part.strip()}
-    if caps & {"pipeline_run", "pipeline_deploy", "delete", "public_publish"}:
-        return Level.FULL
-    if caps & {"docs_write", "data_publish", "webapp_publish"}:
-        return Level.BUILDER
-    return Level.READ_ONLY
 
 
 def _upsert_user_workspace(

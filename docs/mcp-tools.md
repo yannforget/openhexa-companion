@@ -46,11 +46,11 @@ items, including datasets shared with it; tables are searched by name only.
 Words match the start of words, ignoring case and accents, but not misspellings.
 Hits are best first. A hit's reference is the dataset, pipeline, webapp, query
 or table argument of openhexa_get_dataset, openhexa_get_pipeline,
-openhexa_get_webapp, openhexa_get_saved_query or openhexa_get_database_table,
-depending on its type. owner_workspace is set for datasets shared from another
-workspace. extract is the part of the description around the first matched word,
-or null when the description did not match. matches counts matching items by
-type, including those not returned.
+openhexa_get_saved_query or openhexa_get_database_table, depending on its type
+(use `hexa webapps` in a shell sandbox to inspect webapps). owner_workspace is set
+for datasets shared from another workspace. extract is the part of the description
+around the first matched word, or null when the description did not match. matches
+counts matching items by type, including those not returned.
 
 - `workspace` (string, required): Slug of the OpenHEXA workspace, as listed by openhexa_list_workspaces.
 - `query` (string, default `""`): Words to look for. An item matches if any word does, so one query can hold alternatives such as synonyms, abbreviations and translations: 'malaria paludisme palu'. Empty lists the most recently updated items.
@@ -312,29 +312,3 @@ source is too long to return at once.
 - `path` (string, optional): Path of one file to read. Defaults to every file, with their content if the source is small enough.
 
 ## Webapps
-
-**`openhexa_list_webapps`**
-
-List the webapps of an OpenHEXA workspace, with their type and URL.
-
-Types are 'STATIC' for sites published from files, 'IFRAME' for an embedded URL
-and 'SUPERSET' for a dashboard. public is true when anyone can open the webapp
-without signing in.
-
-- `workspace` (string, required): Slug of the OpenHEXA workspace, as listed by openhexa_list_workspaces.
-- `limit` (integer (≥ 1), default `100`): Maximum number of items to return.
-
-**`openhexa_get_webapp`**
-
-Read an OpenHEXA webapp: its description and, for static webapps, files and versions.
-
-scopes are the OpenHEXA operations the webapp may perform for the person viewing
-it, such as 'DATASETS_READ'. A static webapp serves the version
-published_version_id, which may be earlier than the latest one; files are that
-version's, with sizes in bytes, and versions are listed newest first. Other
-webapps have no files or versions.
-
-- `workspace` (string, required): Slug of the OpenHEXA workspace, as listed by openhexa_list_workspaces.
-- `webapp` (string, required): Slug of the webapp, as given by openhexa_list_webapps or openhexa_search.
-- `file_limit` (integer (≥ 1), default `200`): Maximum number of files to return.
-- `version_limit` (integer (≥ 1), default `10`): Maximum number of versions to return, newest first.

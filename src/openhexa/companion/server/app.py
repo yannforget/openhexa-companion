@@ -1,4 +1,13 @@
-"""Assembles the companion's ASGI application: OAuth, MCP, GraphQL proxy and web UI."""
+"""Assembles the Companion ASGI application: OAuth, MCP, GraphQL proxy and web UI.
+
+Routes served by `build_app()`:
+
+  /mcp                                   ──▶ read-only MCP tools + CLI session broker
+  /.well-known/*, /authorize, /token, …  ──▶ OAuth 2.1 server (`oauth.py`)
+  /graphql/                              ──▶ guardrailed CLI GraphQL proxy (`proxy.py`)
+  /api/connect, /api/account/*           ──▶ JSON API for the web UI (`api.py`)
+  /, /connect, /account, /assets/*       ──▶ React SPA (`api.py`)
+"""
 
 from importlib.metadata import version
 

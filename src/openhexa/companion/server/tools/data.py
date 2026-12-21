@@ -14,6 +14,7 @@ from openhexa.companion import (
     DatasetVersion,
     NotFoundError,
     SavedQuerySummary,
+    TableColumn,
 )
 from openhexa.companion.server.tools import (
     DEFAULT_LIST_LIMIT,
@@ -129,14 +130,9 @@ class TableList(BaseModel):
     note: str | None = Field(description="Explains how to get more results, if truncated.")
 
 
-class ColumnDetails(BaseModel):
-    name: str = Field(description="Name of the column.")
-    type: str = Field(description="PostgreSQL data type.")
-
-
 class TableDetails(TableSummary):
     workspace: str = Field(description="Slug of the workspace.")
-    columns: list[ColumnDetails] = Field(description="Columns of the table, in order.")
+    columns: list[TableColumn] = Field(description="Columns of the table, in order.")
 
 
 class QueryRows(BaseModel):
@@ -378,7 +374,7 @@ def register(server: MCPServer, access: Access) -> None:
             workspace=workspace,
             table=item.name,
             rows=item.rows,
-            columns=[ColumnDetails(name=c.name, type=c.type) for c in item.columns or []],
+            columns=item.columns or [],
         )
 
     @server.tool(

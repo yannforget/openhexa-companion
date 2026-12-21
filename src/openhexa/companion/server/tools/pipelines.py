@@ -1,4 +1,4 @@
-"""Read-only MCP tools for pipelines, runs, run logs, source code and webapps."""
+"""Read-only MCP tools for pipelines, runs, run logs and pipeline source code."""
 
 from datetime import datetime
 from typing import Annotated, Any
@@ -10,12 +10,12 @@ from pydantic import BaseModel, Field
 from openhexa.companion import (
     Client,
     Pipeline,
+    PipelineParameter,
     PipelineVersion,
     Run,
+    RunMessage,
+    RunOutput,
     SourceFile,
-    Webapp,
-    WebappFile,
-    WebappVersion,
 )
 from openhexa.companion.runs import RunStatus
 from openhexa.companion.server.tools import (
@@ -27,7 +27,6 @@ from openhexa.companion.server.tools import (
     RunArg,
     WorkspaceArg,
     is_uuid,
-    join_notes,
     truncation_note,
 )
 from openhexa.companion.transport import format_options
@@ -40,8 +39,6 @@ MAX_SOURCE_LENGTH = 50_000
 # Replaces values of secret parameters, which OpenHEXA returns in clear.
 SECRET_MASK = "<secret>"
 SECRET_TYPE = "secret"
-DEFAULT_WEBAPP_FILE_LIMIT = 200
-STATIC_TYPE = "STATIC"
 
 PipelineVersionArg = Annotated[
     str | None,
@@ -65,17 +62,6 @@ class PipelineList(BaseModel):
     note: str | None = Field(description="Explains how to get more results, if truncated.")
 
 
-class ParameterInfo(BaseModel):
-    code: str = Field(description="Key of the parameter when starting a run.")
-    name: str = Field(description="Display name.")
-    type: str = Field(description="Type, such as 'str', 'int', 'dataset' or 'secret'.")
-    required: bool = Field(description="Whether a run needs a value.")
-    multiple: bool = Field(description="Whether the parameter takes a list of values.")
-    default: Any = Field(description="Default value.")
-    choices: list[Any] | None = Field(description="Allowed values.")
-    help: str | None = Field(description="Explanation of the parameter.")
-
-
 class VersionSummary(BaseModel):
     version: str = Field(description="Label of the version, such as 'v3'.")
     version_id: str = Field(description="OpenHEXA ID of the version.")
@@ -85,7 +71,7 @@ class VersionSummary(BaseModel):
 
 class VersionDetails(VersionSummary):
     timeout: int | None = Field(description="Seconds after which runs are stopped.")
-    parameters: list[ParameterInfo] = Field(description="Parameters of the version.")
+    parameters: list[PipelineParameter] = Field(description="Parameters of the version.")
     configured_values: dict[str, Any] = Field(description="Values configured in OpenHEXA.")
 
 
@@ -116,18 +102,6 @@ class RunList(BaseModel):
     note: str | None = Field(description="Explains how to get more results, if truncated.")
 
 
-class RunMessageInfo(BaseModel):
-    priority: str = Field(description="'DEBUG', 'INFO', 'WARNING', 'ERROR' or 'CRITICAL'.")
-    message: str = Field(description="The message.")
-    timestamp: datetime | None = Field(description="When it was logged.")
-
-
-class RunOutputInfo(BaseModel):
-    type: str = Field(description="'file', 'table' or a type given by the pipeline.")
-    name: str = Field(description="Path of the file, name of the table, or a given name.")
-    size: int | None = Field(description="Size of a file in bytes.")
-
-
 class PublishedVersion(BaseModel):
     dataset: str = Field(description="Identifies the dataset in other tools.")
     owner_workspace: str = Field(description="Slug of the workspace that owns the dataset.")
@@ -140,8 +114,8 @@ class RunInfo(RunSummary):
     pipeline: str = Field(description="Code of the pipeline.")
     finished: bool = Field(description="Whether the status will no longer change.")
     parameters: dict[str, Any] = Field(description="Parameter values of the run.")
-    messages: list[RunMessageInfo] = Field(description="Messages logged, oldest first.")
-    outputs: list[RunOutputInfo] = Field(description="Outputs declared by the run.")
+    messages: list[RunMessage] = Field(description="Messages logged, oldest first.")
+    outputs: list[RunOutput] = Field(description="Outputs declared by the run.")
     published_dataset_versions: list[PublishedVersion] = Field(
         description="Dataset versions the run published."
     )
@@ -176,46 +150,7 @@ class RunLogs(BaseModel):
     note: str | None = Field(description="Explains how to read the parts not returned, if any.")
 
 
-class WebappSummary(BaseModel):
-    webapp: str = Field(description="Slug identifying the webapp in other tools.")
-    name: str = Field(description="Display name.")
-    type: str = Field(description="'STATIC', 'IFRAME' or 'SUPERSET'.")
-    url: str = Field(description="Where the webapp is served.")
-    public: bool = Field(description="Whether anyone can open it without signing in.")
-
-
-class WebappList(BaseModel):
-    workspace: str = Field(description="Slug of the workspace.")
-    webapps: list[WebappSummary] = Field(description="Webapps of the workspace.")
-    total_webapps: int = Field(description="Number of webapps of the workspace.")
-    note: str | None = Field(description="Explains how to get more results, if truncated.")
-
-
-class WebappFileInfo(BaseModel):
-    path: str = Field(description="Path from the root of the site, such as 'assets/app.js'.")
-    size: int = Field(description="Size in bytes.")
-
-
-class WebappVersionInfo(BaseModel):
-    version_id: str = Field(description="OpenHEXA ID of the version.")
-    message: str = Field(description="Description of the change.")
-    created_at: datetime = Field(description="When the version was published.")
-    author: str = Field(description="Who published it.")
-
-
-class WebappDetails(WebappSummary):
-    workspace: str = Field(description="Slug of the workspace.")
-    description: str = Field(description="What the webapp shows. Empty if undocumented.")
-    scopes: list[str] = Field(description="OpenHEXA operations allowed to the webapp.")
-    published_version_id: str | None = Field(description="ID of the version served.")
-    files: list[WebappFileInfo] = Field(description="Files of the version served.")
-    total_files: int = Field(description="Number of files of the version served.")
-    versions: list[WebappVersionInfo] = Field(description="Versions, newest first.")
-    note: str | None = Field(description="Explains how to get more results, if truncated.")
-
-
 def register(server: MCPServer, access: Access) -> None:
-    # Pipelines & runs.
 
     @server.tool(
         name="openhexa_list_pipelines",
@@ -291,16 +226,9 @@ def register(server: MCPServer, access: Access) -> None:
                 **_version_fields(selected),
                 timeout=selected.timeout,
                 parameters=[
-                    ParameterInfo(
-                        code=p.code,
-                        name=p.name,
-                        type=p.type,
-                        required=p.required,
-                        multiple=p.multiple,
-                        default=SECRET_MASK if p.code in secrets and p.default else p.default,
-                        choices=p.choices,
-                        help=p.help,
-                    )
+                    p.model_copy(update={"default": SECRET_MASK})
+                    if p.code in secrets and p.default
+                    else p
                     for p in selected.parameters
                 ],
                 configured_values=_mask(selected.config, secrets),
@@ -397,11 +325,8 @@ def register(server: MCPServer, access: Access) -> None:
             pipeline=found.pipeline,
             finished=found.finished,
             parameters=_mask(found.parameters, secrets),
-            messages=[
-                RunMessageInfo(priority=m.priority, message=m.message, timestamp=m.timestamp)
-                for m in messages
-            ],
-            outputs=[RunOutputInfo(type=o.type, name=o.name, size=o.size) for o in found.outputs],
+            messages=messages,
+            outputs=found.outputs,
             published_dataset_versions=[
                 PublishedVersion(
                     dataset=d.dataset if d.workspace == workspace else f"{d.workspace}/{d.dataset}",
@@ -529,96 +454,6 @@ def register(server: MCPServer, access: Access) -> None:
             note=note,
         )
 
-    # Webapps.
-
-    @server.tool(
-        name="openhexa_list_webapps",
-        title="List OpenHEXA webapps",
-        annotations=READ_ONLY,
-    )
-    async def list_webapps(
-        workspace: WorkspaceArg, limit: ListLimitArg = DEFAULT_LIST_LIMIT
-    ) -> WebappList:
-        """List the webapps of an OpenHEXA workspace, with their type and URL.
-
-        Types are 'STATIC' for sites published from files, 'IFRAME' for an embedded URL
-        and 'SUPERSET' for a dashboard. public is true when anyone can open the webapp
-        without signing in.
-        """
-        items = await access.run(workspace, lambda client: client.webapps.list())
-        return WebappList(
-            workspace=workspace,
-            webapps=[WebappSummary(**_webapp_fields(w)) for w in items[:limit]],
-            total_webapps=len(items),
-            note=truncation_note(len(items), limit, "webapps"),
-        )
-
-    @server.tool(
-        name="openhexa_get_webapp",
-        title="Get an OpenHEXA webapp",
-        annotations=READ_ONLY,
-    )
-    async def get_webapp(
-        workspace: WorkspaceArg,
-        webapp: Annotated[
-            str,
-            Field(
-                description="Slug of the webapp, as given by openhexa_list_webapps or "
-                "openhexa_search."
-            ),
-        ],
-        file_limit: Annotated[
-            int, Field(ge=1, description="Maximum number of files to return.")
-        ] = DEFAULT_WEBAPP_FILE_LIMIT,
-        version_limit: Annotated[
-            int, Field(ge=1, description="Maximum number of versions to return, newest first.")
-        ] = DEFAULT_VERSION_LIMIT,
-    ) -> WebappDetails:
-        """Read an OpenHEXA webapp: its description and, for static webapps, files and versions.
-
-        scopes are the OpenHEXA operations the webapp may perform for the person viewing
-        it, such as 'DATASETS_READ'. A static webapp serves the version
-        published_version_id, which may be earlier than the latest one; files are that
-        version's, with sizes in bytes, and versions are listed newest first. Other
-        webapps have no files or versions.
-        """
-
-        def read(client: Client) -> tuple[Webapp, list[WebappFile], list[WebappVersion]]:
-            found = client.webapps.get(webapp)
-            if found.type != STATIC_TYPE:
-                return found, [], []
-            files = client.webapps.list_files(webapp)
-            # One more than needed, to tell whether there are older versions.
-            versions = client.webapps.list_versions(webapp, limit=version_limit + 1)
-            return found, files, versions
-
-        found, files, versions = await access.run(workspace, read)
-        version_note = (
-            f"Showing the latest {version_limit} versions; there are older ones. Call "
-            "again with a higher version_limit to see them."
-            if len(versions) > version_limit
-            else None
-        )
-        return WebappDetails(
-            **_webapp_fields(found),
-            workspace=workspace,
-            description=found.description,
-            scopes=found.scopes,
-            published_version_id=found.version,
-            files=[WebappFileInfo(path=f.path, size=f.size) for f in files[:file_limit]],
-            total_files=len(files),
-            versions=[
-                WebappVersionInfo(
-                    version_id=v.id, message=v.message, created_at=v.created_at, author=v.author
-                )
-                for v in versions[:version_limit]
-            ],
-            note=join_notes(
-                truncation_note(len(files), file_limit, "files", "file_limit"),
-                version_note,
-            ),
-        )
-
 
 def _find_version(
     client: Client, pipeline: str, version: str, versions: list[PipelineVersion]
@@ -672,14 +507,4 @@ def _run_fields(run: Run) -> dict[str, Any]:
         "version": run.version,
         "version_id": run.version_id,
         "user": run.user,
-    }
-
-
-def _webapp_fields(webapp: Webapp) -> dict[str, Any]:
-    return {
-        "webapp": webapp.slug,
-        "name": webapp.name,
-        "type": webapp.type,
-        "url": webapp.url,
-        "public": webapp.public,
     }

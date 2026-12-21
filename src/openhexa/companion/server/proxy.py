@@ -1,15 +1,13 @@
-"""Guardrailed GraphQL proxy for short-lived, workspace-pinned CLI sessions.
+"""Guardrailed GraphQL proxy for short-lived, workspace-pinned `hexa` CLI sessions.
 
-Requests arrive at `POST /graphql/` with a CLI session bearer token, pass structural AST
-checks, the declarative allowlist below, and temporary ID ownership checks, and are
-forwarded to OpenHEXA with the user's encrypted workspace token.
-
-Five unconditional security invariants enforced on every request:
-1. Block graph-escape and secret fields globally (`FORBIDDEN_FIELDS`).
-2. Restrict any nested `workspace` selection to `{ slug }` only.
-3. Reject aliases on `SCRUBBED_FIELDS` (`config`, `configuration`) and wipe them to `None`.
-4. Gate public exposure behind `Level.FULL` and reject webapp files containing `hcs_` tokens.
-5. Enforce body-size limits and concurrent large-upload throttling.
+hexa CLI (hcs_* token)
+    │  POST /graphql/
+    ▼
+GraphQLProxy
+    ├── authenticate session token & cap level at current workspace preset
+    ├── parse GraphQL AST & enforce structural invariants (no secrets / graph escape)
+    ├── check operation against QUERY_RULES / MUTATION_RULES + ownership checks
+    └── forward to OpenHEXA with encrypted workspace token, then scrub `config` fields
 """
 
 import json
@@ -133,9 +131,6 @@ MUTATION_RULES: dict[str, FieldRule] = {
     # Builder: documentation, saved queries, datasets, private files & private webapps
     "updateWorkspace": FieldRule(Level.BUILDER, workspace_arg="input.slug"),
     "updateDataset": FieldRule(Level.BUILDER, ownership=("dataset", "input.datasetId")),
-    "updateDatasetVersion": FieldRule(
-        Level.BUILDER, ownership=("dataset_version", "input.versionId")
-    ),
     "setMetadataAttribute": FieldRule(
         Level.BUILDER, ownership=("metadata_target", "input.targetId")
     ),

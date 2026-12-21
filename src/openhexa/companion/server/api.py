@@ -1,4 +1,12 @@
-"""JSON API routes (`/api/connect`, `/api/account/*`) and static SPA serving for the React UI."""
+"""JSON API routes and static SPA serving for the `/connect` and `/account` web UI.
+
+Two browser flows are served alongside the compiled React app:
+
+  /api/connect  (GET/POST)  ──▶ OAuth consent: verify workspace tokens, complete grant,
+                                set signed session cookie, return client redirect URL
+  /api/account* (GET/POST/  ──▶ Manage saved workspace tokens, per-client permission
+                 PUT/DELETE)    levels, OAuth grants and active CLI sessions (cookie auth)
+"""
 
 import hashlib
 import hmac
@@ -95,12 +103,12 @@ def build_web_routes(
         client_info = await anyio.to_thread.run_sync(store.get_client, pending.client_id)
         if client_info is None:
             raise ApiError("This connection request is unknown or has expired.", status=404)
-        client = OAuthClientInformationFull.model_validate_json(client_info)
+        client_name, _ = _client_display(client_info)
         params = AuthorizationParams.model_validate_json(pending.params)
         return _json_ok(
             {
                 "request_id": request_id,
-                "client_name": client.client_name or "An unnamed application",
+                "client_name": client_name,
                 "redirect_host": urlsplit(str(params.redirect_uri)).netloc,
                 "openhexa_host": urlsplit(config.openhexa_url).netloc,
                 "openhexa_url": config.openhexa_url,
@@ -190,9 +198,9 @@ def build_web_routes(
         session = await _require_session(request, store, session_key, allowed_origin)
         grant_id = request.path_params["grant_id"]
         body = await _read_json_object(request)
-        slugs, access = _parse_workspace_levels(grant_id, body.get("workspaces"))
+        workspaces = _parse_workspace_levels(body.get("workspaces"))
         await anyio.to_thread.run_sync(
-            store.set_grant_workspaces, session.user_id, [grant_id], slugs, access
+            store.set_grant_workspaces, session.user_id, grant_id, workspaces
         )
         return _json_ok(await _account_payload(config, store, session))
 
@@ -358,13 +366,8 @@ async def _account_payload(config: Config, store: Store, session: Session | None
         "grants": [
             {
                 "id": grant.grant_id,
-                "name": (
-                    client := OAuthClientInformationFull.model_validate_json(grant.client_info)
-                ).client_name
-                or "An unnamed application",
-                "hosts": ", ".join(
-                    sorted({urlsplit(str(uri)).netloc for uri in client.redirect_uris or []})
-                ),
+                "name": name,
+                "hosts": hosts,
                 "created_at": _iso(grant.created_at),
                 "last_used_at": _iso(grant.last_used_at),
                 "workspaces": {
@@ -372,15 +375,13 @@ async def _account_payload(config: Config, store: Store, session: Session | None
                 },
             }
             for grant in grants
+            for name, hosts in [_client_display(grant.client_info)]
         ],
         "cli_sessions": [
             {
                 "id": item.session_id,
                 "grant_id": item.grant_id,
-                "client_name": OAuthClientInformationFull.model_validate_json(
-                    item.client_info
-                ).client_name
-                or "An unnamed application",
+                "client_name": _client_display(item.client_info)[0],
                 "workspace": item.workspace,
                 "level": item.level.value,
                 "created_at": _iso(item.created_at),
@@ -459,20 +460,23 @@ def _parse_connect_rows(raw: Any) -> list[tuple[str, str, Level]]:
     return rows
 
 
-def _parse_workspace_levels(
-    grant_id: str, raw_map: Any
-) -> tuple[list[str], dict[tuple[str, str], Level]]:
+def _parse_workspace_levels(raw_map: Any) -> dict[str, Level | None]:
     if not isinstance(raw_map, dict):
         raise ApiError("Expected `workspaces` object mapping slugs to levels or null")
-    access: dict[tuple[str, str], Level] = {}
-    slugs: list[str] = []
+    levels: dict[str, Level | None] = {}
     for slug, preset_value in raw_map.items():
         if not isinstance(slug, str) or not slug:
             raise ApiError("Workspace slug must be a non-empty string")
-        slugs.append(slug)
-        if preset_value is not None:
-            access[(grant_id, slug)] = _parse_level(preset_value)
-    return slugs, access
+        levels[slug] = None if preset_value is None else _parse_level(preset_value)
+    return levels
+
+
+def _client_display(raw_info: str) -> tuple[str, str]:
+    """Return `(client_name, redirect_hosts)` from stored OAuth client JSON."""
+    client = OAuthClientInformationFull.model_validate_json(raw_info)
+    name = client.client_name or "An unnamed application"
+    hosts = ", ".join(sorted({urlsplit(str(uri)).netloc for uri in client.redirect_uris or []}))
+    return name, hosts
 
 
 def _parse_level(value: object) -> Level:

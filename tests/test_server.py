@@ -6,7 +6,6 @@ import io
 import json
 import re
 import secrets
-import sqlite3
 import zipfile
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
@@ -22,7 +21,7 @@ from mcp_types import CallToolResult, TextContent
 
 from openhexa.companion import Client
 from openhexa.companion.server.app import build_app
-from openhexa.companion.server.config import Config, Level
+from openhexa.companion.server.config import Config
 from openhexa.companion.server.store import Store
 
 PUBLIC_URL = "https://companion.test"
@@ -1041,73 +1040,6 @@ async def test_end_to_end_with_demo_workspace(demo_env: dict[str, str]):
         assert not result.is_error, text(result)
 
 
-def test_store_migrates_v0_and_v1_databases(tmp_path):
-    key = Config(PUBLIC_URL, "https://openhexa.test", "x" * 32, ":memory:").fernet_key()
-
-    # v0: pre-level schema with no `capabilities` or `level` column on `grant_workspaces`.
-    v0_path = tmp_path / "v0.db"
-    conn = sqlite3.connect(v0_path)
-    conn.executescript(
-        """
-        CREATE TABLE clients (client_id TEXT PRIMARY KEY, info TEXT, created_at INT, last_used_at INT);
-        CREATE TABLE grants (grant_id TEXT PRIMARY KEY, client_id TEXT, user_id TEXT, user_email TEXT, created_at INT, last_used_at INT, revoked_at INT);
-        CREATE TABLE user_workspaces (user_id TEXT, slug TEXT, name TEXT, token TEXT, rejected_at INT, PRIMARY KEY (user_id, slug));
-        CREATE TABLE grant_workspaces (grant_id TEXT, slug TEXT, PRIMARY KEY (grant_id, slug));
-        INSERT INTO clients VALUES ('c1', '{}', 1, 9999999999);
-        INSERT INTO grants VALUES ('g1', 'c1', 'u1', 'a@b', 1, 9999999999, NULL);
-        INSERT INTO user_workspaces VALUES ('u1', 'ws', 'WS', 'tok', NULL);
-        INSERT INTO grant_workspaces VALUES ('g1', 'ws');
-        """
-    )
-    conn.close()
-    v0_store = Store(v0_path, key)
-    try:
-        assert {ws.slug: ws.level for ws in v0_store.grant_workspaces("g1")} == {
-            "ws": Level.BUILDER
-        }
-    finally:
-        v0_store.close()
-
-    # v1: comma-separated `capabilities` on both `grant_workspaces` and `cli_sessions`.
-    v1_path = tmp_path / "v1.db"
-    conn = sqlite3.connect(v1_path)
-    conn.executescript(
-        """
-        CREATE TABLE clients (client_id TEXT PRIMARY KEY, info TEXT, created_at INT, last_used_at INT);
-        CREATE TABLE grants (grant_id TEXT PRIMARY KEY, client_id TEXT, user_id TEXT, user_email TEXT, created_at INT, last_used_at INT, revoked_at INT);
-        CREATE TABLE user_workspaces (user_id TEXT, slug TEXT, name TEXT, token TEXT, rejected_at INT, PRIMARY KEY (user_id, slug));
-        CREATE TABLE grant_workspaces (grant_id TEXT, slug TEXT, capabilities TEXT, PRIMARY KEY (grant_id, slug));
-        CREATE TABLE cli_sessions (session_id TEXT PRIMARY KEY, token_hash TEXT UNIQUE, grant_id TEXT, slug TEXT, capabilities TEXT, created_at INT, expires_at INT, revoked_at INT);
-        INSERT INTO clients VALUES ('c1', '{}', 1, 9999999999);
-        INSERT INTO grants VALUES ('g1', 'c1', 'u1', 'a@b', 1, 9999999999, NULL);
-        INSERT INTO user_workspaces VALUES ('u1', 'ro', 'RO', 'tok', NULL);
-        INSERT INTO user_workspaces VALUES ('u1', 'bld', 'Bld', 'tok', NULL);
-        INSERT INTO user_workspaces VALUES ('u1', 'ful', 'Ful', 'tok', NULL);
-        INSERT INTO grant_workspaces VALUES ('g1', 'ro', 'read');
-        INSERT INTO grant_workspaces VALUES ('g1', 'bld', 'read,data_publish');
-        INSERT INTO grant_workspaces VALUES ('g1', 'ful', 'read,delete');
-        INSERT INTO cli_sessions VALUES ('s1', 'h1', 'g1', 'bld', 'read,data_publish', 1, 9999999999, NULL);
-        INSERT INTO cli_sessions VALUES ('s2', 'h2', 'g1', 'ful', 'read,pipeline_run', 1, 9999999999, NULL);
-        PRAGMA user_version = 1;
-        """
-    )
-    conn.close()
-
-    v1_store = Store(v1_path, key)
-    try:
-        assert {ws.slug: ws.level for ws in v1_store.grant_workspaces("g1")} == {
-            "ro": Level.READ_ONLY,
-            "bld": Level.BUILDER,
-            "ful": Level.FULL,
-        }
-        assert {s.session_id: s.level for s in v1_store.list_cli_sessions("u1")} == {
-            "s1": Level.BUILDER,
-            "s2": Level.FULL,
-        }
-    finally:
-        v1_store.close()
-
-
 async def _call_remaining_reads(mcp: MCPClient, workspace: str) -> list[CallToolResult]:
     """Call the remaining read tools on whatever the workspace holds."""
     results = [
@@ -1115,12 +1047,8 @@ async def _call_remaining_reads(mcp: MCPClient, workspace: str) -> list[CallTool
         await mcp.call_tool("openhexa_list_database_tables", {"workspace": workspace}),
         await mcp.call_tool("openhexa_query_database", {"workspace": workspace, "sql": "select 1"}),
         await mcp.call_tool("openhexa_list_saved_queries", {"workspace": workspace}),
-        webapps := await mcp.call_tool("openhexa_list_webapps", {"workspace": workspace}),
         pipelines := await mcp.call_tool("openhexa_list_pipelines", {"workspace": workspace}),
     ]
-    for webapp in webapps.structured_content["webapps"][:1]:
-        args = {"workspace": workspace, "webapp": webapp["webapp"]}
-        results.append(await mcp.call_tool("openhexa_get_webapp", args))
     for pipeline in pipelines.structured_content["pipelines"]:
         args = {"workspace": workspace, "pipeline": pipeline["pipeline"]}
         results.append(await mcp.call_tool("openhexa_get_pipeline", args))

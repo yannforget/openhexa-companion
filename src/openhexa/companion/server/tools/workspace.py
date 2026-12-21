@@ -169,11 +169,11 @@ def register(server: MCPServer, access: Access) -> None:
         Words match the start of words, ignoring case and accents, but not misspellings.
         Hits are best first. A hit's reference is the dataset, pipeline, webapp, query
         or table argument of openhexa_get_dataset, openhexa_get_pipeline,
-        openhexa_get_webapp, openhexa_get_saved_query or openhexa_get_database_table,
-        depending on its type. owner_workspace is set for datasets shared from another
-        workspace. extract is the part of the description around the first matched word,
-        or null when the description did not match. matches counts matching items by
-        type, including those not returned.
+        openhexa_get_saved_query or openhexa_get_database_table, depending on its type
+        (use `hexa webapps` in a shell sandbox to inspect webapps). owner_workspace is set
+        for datasets shared from another workspace. extract is the part of the description
+        around the first matched word, or null when the description did not match. matches
+        counts matching items by type, including those not returned.
         """
         result: SearchResult = await access.run(
             workspace, lambda client: client.search(query, types, limit)

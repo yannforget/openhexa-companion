@@ -98,6 +98,8 @@ class Level(StrEnum):
     BUILDER = "builder"
     FULL = "full"
 
+    # Override all four comparisons: StrEnum inherits str's lexicographic ordering, so
+    # `@functools.total_ordering` would leave `<=`, `>`, `>=` comparing strings instead.
     def __lt__(self, other: object) -> bool:
         if not isinstance(other, Level):
             return NotImplemented

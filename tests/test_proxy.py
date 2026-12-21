@@ -306,9 +306,7 @@ async def test_proxy_enforces_ownership_public_gates_token_leak_and_live_revocat
         ).status_code == 403
 
         # Live ceiling downgrade takes effect immediately on the active CLI session
-        store.set_grant_workspaces(
-            "u1", [grant_id], ["ws-a"], {(grant_id, "ws-a"): Level.READ_ONLY}
-        )
+        store.set_grant_workspaces("u1", grant_id, {"ws-a": Level.READ_ONLY})
         assert (
             await client.post("/graphql/", headers=headers, json={"query": priv_file})
         ).status_code == 403

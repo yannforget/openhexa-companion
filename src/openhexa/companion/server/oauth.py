@@ -1,7 +1,11 @@
-"""The OAuth authorization server that AI clients use to get access to the companion.
+"""OAuth 2.1 authorization server for MCP clients.
 
-The SDK handles the protocol (registration, PKCE, token requests); this provider stores
-its state and sends the user to the connect page, which completes authorization.
+The `mcp` SDK handles protocol details (dynamic client registration, PKCE, token
+endpoints); `Provider` persists state in `Store` and hands off user consent to the UI:
+
+  AI client ──▶ /authorize ──▶ Store.create_pending() ──▶ redirect to /connect?request=…
+                                                                   │
+  AI client ◀── /token (access + refresh) ◀── /connect submits ────┘
 """
 
 from typing import override
