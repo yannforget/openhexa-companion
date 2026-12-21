@@ -10,9 +10,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from openhexa.companion._transport import Transport
-from openhexa.companion._util import check_uuid, format_options
-from openhexa.companion.errors import InvalidInputError, NotFoundError
+from openhexa.companion.transport import (
+    InvalidInputError,
+    NotFoundError,
+    Transport,
+    check_uuid,
+    format_options,
+    walk_files,
+)
 
 PIPELINE_FIELDS = """
   id
@@ -88,67 +93,6 @@ query PipelineVersionSource($id: UUID!) {
     pipeline { code workspace { slug } }
   }
 }
-"""
-
-CREATE_MUTATION = f"""
-mutation CreatePipeline($input: CreatePipelineInput!) {{
-  createPipeline(input: $input) {{
-    success
-    errors
-    details
-    pipelineVersion {{ {VERSION_FIELDS} }}
-  }}
-}}
-"""
-
-DEPLOY_MUTATION = f"""
-mutation UploadPipeline($input: UploadPipelineInput!) {{
-  uploadPipeline(input: $input) {{
-    success
-    errors
-    details
-    pipelineVersion {{ {VERSION_FIELDS} }}
-  }}
-}}
-"""
-
-DELETE_MUTATION = """
-mutation DeletePipeline($input: DeletePipelineInput!) {
-  deletePipeline(input: $input) {
-    success
-    errors
-  }
-}
-"""
-
-DELETE_VERSION_MUTATION = """
-mutation DeletePipelineVersion($input: DeletePipelineVersionInput!) {
-  deletePipelineVersion(input: $input) {
-    success
-    errors
-  }
-}
-"""
-
-UPDATE_MUTATION = f"""
-mutation UpdatePipeline($input: UpdatePipelineInput!) {{
-  updatePipeline(input: $input) {{
-    success
-    errors
-    details
-    pipeline {{ {PIPELINE_FIELDS} }}
-  }}
-}}
-"""
-
-UPDATE_VERSION_MUTATION = f"""
-mutation UpdatePipelineVersion($input: UpdatePipelineVersionInput!) {{
-  updatePipelineVersion(input: $input) {{
-    success
-    errors
-    pipelineVersion {{ {VERSION_FIELDS} }}
-  }}
-}}
 """
 
 # Explanations of the error codes returned when creating or deploying a pipeline.
@@ -432,15 +376,13 @@ class Pipelines:
         }
         result = self._transport.mutate(
             "createPipeline",
-            CREATE_MUTATION,
             {
-                "input": {
-                    "workspaceSlug": self._workspace,
-                    "name": name,
-                    "description": description,
-                    "version": version,
-                }
+                "workspaceSlug": self._workspace,
+                "name": name,
+                "description": description,
+                "version": version,
             },
+            f"details pipelineVersion {{ {VERSION_FIELDS} }}",
             action=f"create pipeline '{name}' in workspace '{self._workspace}'",
             reasons=DEPLOY_ERRORS,
         )
@@ -457,39 +399,25 @@ class Pipelines:
     ) -> PipelineVersion:
         """Deploy the code in the directory `source` as a new version of a pipeline.
 
-        Every file of `source` is sent, except hidden files and directories (such as
-        `.env`, `.git` or `.venv`), `__pycache__` directories and the `workspace`
-        directory where pipelines mount the workspace files. OpenHEXA reads the
-        parameters from `pipeline.py`; the timeout declared in `@pipeline` is sent too.
-
-        Args:
-            pipeline: Code of the pipeline.
-            source: Directory with `pipeline.py` at its root.
-            version_name: Name of the version. Defaults to its number, such as `v4`.
-            description: What changed in this version.
-            external_link: URL with more about this version, such as its commit.
-
         Raises:
             InvalidInputError: `source` is not a pipeline directory.
             NotFoundError: The workspace has no such pipeline.
             PermissionDeniedError: The token may not deploy the pipeline.
-            APIError: OpenHEXA rejected the version, with the reason in the message.
+            APIError: OpenHEXA rejected the version.
         """
         archive, timeout = package_pipeline(source)
         result = self._transport.mutate(
             "uploadPipeline",
-            DEPLOY_MUTATION,
             {
-                "input": {
-                    "workspaceSlug": self._workspace,
-                    "pipelineCode": pipeline,
-                    "name": version_name,
-                    "description": description,
-                    "externalLink": external_link,
-                    "zipfile": archive,
-                    "timeout": timeout,
-                }
+                "workspaceSlug": self._workspace,
+                "pipelineCode": pipeline,
+                "name": version_name,
+                "description": description,
+                "externalLink": external_link,
+                "zipfile": archive,
+                "timeout": timeout,
             },
+            f"details pipelineVersion {{ {VERSION_FIELDS} }}",
             action=f"deploy a new version of pipeline '{pipeline}' in workspace "
             f"'{self._workspace}'",
             reasons={**DEPLOY_ERRORS, "PIPELINE_NOT_FOUND": "the pipeline does not exist"},
@@ -507,24 +435,11 @@ class Pipelines:
     ) -> Pipeline:
         """Change the name, description or schedule of a pipeline; `None` keeps a field.
 
-        A scheduled pipeline runs its latest version with the default parameter values of
-        that version, so OpenHEXA refuses a schedule while a required parameter has no
-        value: set it first with `set_defaults`.
-
-        Args:
-            pipeline: Code of the pipeline.
-            name: The new display name. The code does not change.
-            description: What the pipeline does.
-            schedule: Cron expression to run the pipeline on, such as `0 6 * * 1`.
-            unschedule: Stop running the pipeline on a schedule.
-
         Raises:
             InvalidInputError: No change is given, or both `schedule` and `unschedule`.
             NotFoundError: The workspace has no such pipeline.
-            PermissionDeniedError: The token may not update the pipeline: only workspace
-                editors and admins can.
-            APIError: OpenHEXA rejected the change. Code `MISSING_VERSION_CONFIG` means
-                required parameters have no value; the message names them.
+            PermissionDeniedError: The token may not update the pipeline.
+            APIError: OpenHEXA rejected the change.
         """
         if schedule is not None and unschedule:
             raise InvalidInputError("Give either a schedule or unschedule, not both")
@@ -536,8 +451,8 @@ class Pipelines:
             raise InvalidInputError(f"No change given for pipeline '{pipeline}'")
         result = self._transport.mutate(
             "updatePipeline",
-            UPDATE_MUTATION,
-            {"input": {"id": self.get(pipeline).id, **changes}},
+            {"id": self.get(pipeline).id, **changes},
+            f"details pipeline {{ {PIPELINE_FIELDS} }}",
             action=f"update pipeline '{pipeline}' in workspace '{self._workspace}'",
             reasons={
                 "INVALID_CONFIG": "the schedule is not a valid cron expression",
@@ -552,21 +467,11 @@ class Pipelines:
     def set_defaults(self, version: PipelineVersion, values: dict[str, Any]) -> PipelineVersion:
         """Set default parameter values of a pipeline version, keeping the others.
 
-        Runs use these values unless they give another one; scheduled runs always do.
-        OpenHEXA checks each value against the type of its parameter.
-
-        Args:
-            version: The version, such as the latest one from `version`.
-            values: Values by parameter code. `None` removes a default value.
-
         Raises:
-            InvalidInputError: No values are given, or a code is not a parameter of the
-                version.
+            InvalidInputError: No values are given, or a code is not a parameter of the version.
             NotFoundError: The version no longer exists.
-            PermissionDeniedError: The token may not update the pipeline: only workspace
-                editors and admins can.
-            APIError: A value does not match the type of its parameter (code
-                `INVALID_CONFIG`).
+            PermissionDeniedError: The token may not update the pipeline.
+            APIError: A value does not match the type of its parameter.
         """
         what = f"version '{version.label}' of pipeline '{version.pipeline}'"
         if not values:
@@ -580,8 +485,8 @@ class Pipelines:
             )
         result = self._transport.mutate(
             "updatePipelineVersion",
-            UPDATE_VERSION_MUTATION,
-            {"input": {"id": version.id, "config": {**version.config, **values}}},
+            {"id": version.id, "config": {**version.config, **values}},
+            f"pipelineVersion {{ {VERSION_FIELDS} }}",
             action=f"set default parameter values of {what} in workspace '{self._workspace}'",
             reasons={
                 "INVALID_CONFIG": "a value does not match the type of its parameter",
@@ -602,17 +507,13 @@ class Pipelines:
         pipeline_id = self.get(pipeline).id
         self._transport.mutate(
             "deletePipeline",
-            DELETE_MUTATION,
-            {"input": {"id": pipeline_id}},
+            {"id": pipeline_id},
             action=f"delete pipeline '{pipeline}' in workspace '{self._workspace}'",
             reasons={"PERMISSION_DENIED": "the token may not delete this pipeline"},
         )
 
     def delete_version(self, version: PipelineVersion) -> None:
         """Delete a version of a pipeline with its runs.
-
-        If it was the latest version, the previous one becomes the latest. OpenHEXA
-        refuses to delete the only version of a pipeline: delete the pipeline instead.
 
         Raises:
             NotFoundError: The version no longer exists.
@@ -621,8 +522,7 @@ class Pipelines:
         """
         self._transport.mutate(
             "deletePipelineVersion",
-            DELETE_VERSION_MUTATION,
-            {"input": {"id": version.id}},
+            {"id": version.id},
             action=f"delete version '{version.label}' of pipeline '{version.pipeline}' in "
             f"workspace '{self._workspace}'",
             reasons={
@@ -687,25 +587,14 @@ def package_pipeline(source: Path) -> tuple[str, int | None]:
 def source_files(source: Path) -> list[Path]:
     """List the files of the pipeline in `source` that a deployment sends, sorted.
 
-    Hidden files and directories (such as `.env`, `.git` or `.venv`), `__pycache__`
-    directories and the `workspace` directory are left out.
+    Hidden files and directories, `__pycache__`, and `workspace/` are excluded.
 
     Raises:
         InvalidInputError: `source` has no `pipeline.py`.
     """
     if not (source / "pipeline.py").is_file():
         raise InvalidInputError(f"No pipeline.py at the root of {source}")
-    return sorted(
-        path
-        for path in source.rglob("*")
-        if path.is_file() and _is_source(path.relative_to(source).parts)
-    )
-
-
-def _is_source(parts: tuple[str, ...]) -> bool:
-    if parts[0] == WORKSPACE_DIRECTORY and len(parts) > 1:
-        return False
-    return not any(part.startswith(".") or part == "__pycache__" for part in parts)
+    return walk_files(source, exclude=("__pycache__",), exclude_top=(WORKSPACE_DIRECTORY,))
 
 
 def _declared_timeout(tree: ast.Module) -> int | None:

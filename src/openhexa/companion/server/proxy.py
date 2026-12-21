@@ -217,7 +217,6 @@ MUTATION_RULES: dict[str, FieldRule] = {
         Level.BUILDER, ownership=("metadata_target", "input.targetId")
     ),
     "createSavedQuery": FieldRule(Level.BUILDER, workspace_arg="input.workspaceSlug"),
-    "updateSavedQuery": FieldRule(Level.BUILDER, ownership=("saved_query", "input.id")),
     "createDataset": FieldRule(Level.BUILDER, workspace_arg="input.workspaceSlug"),
     "createDatasetVersion": FieldRule(Level.BUILDER, ownership=("dataset", "input.datasetId")),
     "generateDatasetUploadUrl": FieldRule(
@@ -255,7 +254,6 @@ MUTATION_RULES: dict[str, FieldRule] = {
     "deleteDataset": FieldRule(Level.FULL, ownership=("dataset", "input.id")),
     "deleteDatasetVersion": FieldRule(Level.FULL, ownership=("dataset_version", "input.versionId")),
     "deleteBucketObject": FieldRule(Level.FULL, workspace_arg="input.workspaceSlug"),
-    "deleteSavedQuery": FieldRule(Level.FULL, ownership=("saved_query", "input.id")),
     "deleteWebapp": FieldRule(Level.FULL, ownership=("webapp", "input.id")),
     "deletePipeline": FieldRule(Level.FULL, ownership=("pipeline", "input.id")),
     "deletePipelineVersion": FieldRule(Level.FULL, ownership=("pipeline_version", "input.id")),

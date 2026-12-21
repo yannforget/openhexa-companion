@@ -1,24 +1,26 @@
-"""`hexa database` commands."""
+"""`hexa database` and `hexa queries` commands."""
 
 import os
 import signal
 import subprocess
 import sys
 from pathlib import Path
+from typing import TextIO
 
 import click
 
-from openhexa.companion.cli._context import LazyClient, pass_client
-from openhexa.companion.cli._output import (
+from openhexa.companion.cli.common import (
+    LazyClient,
     cut,
+    emit,
     fetch_limit,
+    format_time,
     json_option,
     limit_option,
     note,
-    print_json,
+    pass_client,
     print_table,
 )
-from openhexa.companion.cli.connections import HIDDEN, show_secrets_option
 
 
 @click.group()
@@ -41,10 +43,7 @@ def tables(client: LazyClient, limit: int | None, as_json: bool) -> None:
         limit,
         empty="The workspace database has no tables",
     )
-    if as_json:
-        print_json(items)
-        return
-    print_table([(t.name, t.rows) for t in items], ("table", "rows"))
+    emit(items, as_json=as_json, rows=[(t.name, t.rows) for t in items], headers=("table", "rows"))
 
 
 @database.command()
@@ -54,8 +53,7 @@ def tables(client: LazyClient, limit: int | None, as_json: bool) -> None:
 def show(client: LazyClient, table: str, as_json: bool) -> None:
     """Show a database table, its row count and its columns."""
     item = client.get().database.table(table)
-    if as_json:
-        print_json(item)
+    if emit(item, as_json=as_json):
         return
     rows = "unknown rows" if item.rows is None else f"{item.rows} rows"
     click.echo(f"{item.name} ({rows})")
@@ -91,8 +89,7 @@ def query(
     """
     statement = _read_sql(sql, sql_file)
     result = client.get().database.query(statement, max_rows=limit)
-    if as_json:
-        print_json(result)
+    if emit(result, as_json=as_json):
         return
     if not result.rows:
         note("Query returned no rows")
@@ -100,29 +97,6 @@ def query(
     print_table(result.rows, result.columns)
     if result.truncated:
         note(f"Showing the first {len(result.rows)} rows; use -n to show more")
-
-
-@database.command()
-@click.option("--read-only", is_flag=True, help="Credentials of a user that may only read.")
-@show_secrets_option
-@json_option
-@pass_client
-def credentials(client: LazyClient, read_only: bool, show_secrets: bool, as_json: bool) -> None:
-    """Show how to connect to the workspace database, with the password hidden by default."""
-    item = client.get().database.credentials(read_only=read_only)
-    values = {
-        "host": item.host,
-        "port": item.port,
-        "database": item.database,
-        "username": item.username,
-        "password": item.password if show_secrets else None,
-        "url": item.url if show_secrets else None,
-    }
-    if as_json:
-        print_json(values)
-        return
-    for key, value in values.items():
-        click.echo(f"{key}={HIDDEN if value is None else value}")
 
 
 # Options after the first word of COMMAND, such as `psql --help`, belong to COMMAND.
@@ -136,14 +110,9 @@ def credentials(client: LazyClient, read_only: bool, show_secrets: bool, as_json
 def exec_command(client: LazyClient, command: tuple[str, ...], write: bool, as_json: bool) -> None:
     """Run COMMAND connected to the workspace database, and exit with its exit code.
 
-    COMMAND gets PGHOST, PGPORT, PGDATABASE, PGUSER, PGPASSWORD and DATABASE_URL, which
-    psql, most PostgreSQL drivers and many tools read, so the password never has to be
-    shown. Put `--` before COMMAND, for example `hexa database exec -- psql -c "select
-    count(*) from cases"` or `hexa database exec -- python analyse.py`.
-
-    COMMAND connects as the read-only user unless --write is given. Only workspace
-    editors and admins, and organization admins and owners, get the credentials. With
-    --json, only errors are printed as JSON: COMMAND prints what it prints.
+    COMMAND gets PGHOST, PGPORT, PGDATABASE, PGUSER, PGPASSWORD and DATABASE_URL, so the
+    password never has to be printed. Put `--` before COMMAND, for example
+    `hexa database exec -- psql -c "select count(*) from cases"`.
     """
     del as_json  # COMMAND prints its own output; the root command prints errors as JSON.
     item = client.get().database.credentials(read_only=not write)
@@ -155,8 +124,6 @@ def exec_command(client: LazyClient, command: tuple[str, ...], write: bool, as_j
         "PGPASSWORD": item.password,
         "DATABASE_URL": item.url,
     }
-    # Ctrl+C reaches COMMAND, which decides what to do: psql cancels the query and goes
-    # on. Ignoring it here keeps the CLI from killing COMMAND or exiting before it.
     previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
     try:
         process = subprocess.Popen(command, env=env)
@@ -168,8 +135,95 @@ def exec_command(client: LazyClient, command: tuple[str, ...], write: bool, as_j
         code = process.wait()
     finally:
         signal.signal(signal.SIGINT, previous)
-    # A command killed by a signal exits like it would in a shell.
     raise click.exceptions.Exit(128 - code if code < 0 else code)
+
+
+@click.group()
+def queries() -> None:
+    """Read and save the SQL queries of the workspace's Data Studio.
+
+    Only the queries shared with the workspace and your own private ones are visible.
+    Run a query with `hexa database exec -- psql -c "$(hexa queries sql SLUG)"`.
+    """
+
+
+@queries.command("list")
+@limit_option("queries")
+@json_option
+@pass_client
+def list_queries(client: LazyClient, limit: int | None, as_json: bool) -> None:
+    """List the saved queries, most recently updated first."""
+    library = client.get()
+    items = cut(
+        library.saved_queries.list(limit=fetch_limit(limit)),
+        limit,
+        empty=f"No saved queries in workspace {library.workspace}",
+    )
+    emit(
+        items,
+        as_json=as_json,
+        rows=[
+            (q.slug, "shared" if q.shared else "private", format_time(q.updated_at), q.name)
+            for q in items
+        ],
+        headers=("query", "visibility", "updated", "name"),
+    )
+
+
+@queries.command("show")
+@click.argument("slug")
+@json_option
+@pass_client
+def show_query(client: LazyClient, slug: str, as_json: bool) -> None:
+    """Show a saved query: its details, then its SQL."""
+    item = client.get().saved_queries.get(slug)
+    if emit(item, as_json=as_json):
+        return
+    visibility = "shared with the workspace" if item.shared else "private"
+    click.echo(f"{item.name} ({item.slug}, {visibility})")
+    click.echo(f"By {item.author or 'a deleted user'}, updated {format_time(item.updated_at)}")
+    if item.description:
+        click.echo(item.description)
+    click.echo()
+    click.echo(item.sql.rstrip("\n"))
+
+
+@queries.command()
+@click.argument("slug")
+@json_option
+@pass_client
+def sql(client: LazyClient, slug: str, as_json: bool) -> None:
+    """Print only the SQL of a saved query, to pipe or save it."""
+    item = client.get().saved_queries.get(slug)
+    if emit(item, as_json=as_json):
+        return
+    click.echo(item.sql, nl=False)
+
+
+@queries.command()
+@click.argument("name")
+@click.argument("source", metavar="FILE", type=click.File("r", encoding="utf-8"))
+@click.option("-d", "--description", help="What the query is for.")
+@click.option("--shared", is_flag=True, help="Let every workspace member see the query.")
+@json_option
+@pass_client
+def create(
+    client: LazyClient,
+    *,
+    name: str,
+    source: TextIO,
+    description: str | None,
+    shared: bool,
+    as_json: bool,
+) -> None:
+    """Save the SQL in FILE, or - for stdin, as a query named NAME."""
+    item = client.get().saved_queries.create(
+        name, source.read(), description=description, shared=shared
+    )
+    if emit(item, as_json=as_json):
+        return
+    note(f"Saved query {item.name}")
+    click.echo(item.slug)
 
 
 def _read_sql(sql: str | None, sql_file: Path | None) -> str:

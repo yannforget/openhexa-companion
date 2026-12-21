@@ -14,7 +14,6 @@ from mcp_types import ToolAnnotations
 from pydantic import BaseModel, Field
 
 from openhexa.companion import AuthenticationError, Client, OpenHexaError
-from openhexa.companion._util import format_options
 from openhexa.companion.server.config import Config, Level
 from openhexa.companion.server.store import (
     CLI_SESSION_LIFETIME,
@@ -23,6 +22,7 @@ from openhexa.companion.server.store import (
     Store,
     WorkspaceAccess,
 )
+from openhexa.companion.transport import format_options
 
 # Annotations of tools that only read from OpenHEXA.
 READ_ONLY = ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False)

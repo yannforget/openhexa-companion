@@ -8,10 +8,15 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from openhexa.companion._transport import PAGE_SIZE, ByteStream, Transport
-from openhexa.companion._util import format_options, guess_content_type
-from openhexa.companion.errors import NotFoundError
-from openhexa.companion.workspace import workspace_not_found
+from openhexa.companion.transport import (
+    PAGE_SIZE,
+    ByteStream,
+    NotFoundError,
+    Transport,
+    format_options,
+    guess_content_type,
+    workspace_not_found,
+)
 
 OBJECT_FIELDS = """
   key
@@ -41,36 +46,6 @@ query WorkspaceFile($workspace: String!, $key: String!) {{
     }}
   }}
 }}
-"""
-
-DOWNLOAD_MUTATION = """
-mutation PrepareObjectDownload($input: PrepareObjectDownloadInput!) {
-  prepareObjectDownload(input: $input) {
-    success
-    errors
-    downloadUrl
-  }
-}
-"""
-
-UPLOAD_MUTATION = """
-mutation PrepareObjectUpload($input: PrepareObjectUploadInput!) {
-  prepareObjectUpload(input: $input) {
-    success
-    errors
-    uploadUrl
-    headers
-  }
-}
-"""
-
-DELETE_MUTATION = """
-mutation DeleteBucketObject($input: DeleteBucketObjectInput!) {
-  deleteBucketObject(input: $input) {
-    success
-    errors
-  }
-}
 """
 
 # Explanations of the error codes returned by file mutations.
@@ -170,14 +145,8 @@ class Files:
         """
         result = self._transport.mutate(
             "prepareObjectDownload",
-            DOWNLOAD_MUTATION,
-            {
-                "input": {
-                    "workspaceSlug": self._workspace,
-                    "objectKey": path,
-                    "forceAttachment": False,
-                }
-            },
+            {"workspaceSlug": self._workspace, "objectKey": path, "forceAttachment": False},
+            "downloadUrl",
             action=f"read '{path}' from the files of workspace '{self._workspace}'",
             reasons=FILE_ERRORS,
         )
@@ -205,14 +174,8 @@ class Files:
         what = f"'{path}' to the files of workspace '{self._workspace}'"
         result = self._transport.mutate(
             "prepareObjectUpload",
-            UPLOAD_MUTATION,
-            {
-                "input": {
-                    "workspaceSlug": self._workspace,
-                    "objectKey": path,
-                    "contentType": content_type,
-                }
-            },
+            {"workspaceSlug": self._workspace, "objectKey": path, "contentType": content_type},
+            "uploadUrl headers",
             action=f"upload {what}",
             reasons=FILE_ERRORS,
         )
@@ -234,8 +197,7 @@ class Files:
         key = self.get(path).path
         self._transport.mutate(
             "deleteBucketObject",
-            DELETE_MUTATION,
-            {"input": {"workspaceSlug": self._workspace, "objectKey": key}},
+            {"workspaceSlug": self._workspace, "objectKey": key},
             action=f"delete '{path}' from the files of workspace '{self._workspace}'",
             reasons=FILE_ERRORS,
         )

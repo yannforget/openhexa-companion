@@ -13,13 +13,11 @@ from openhexa.companion import (
     Pipeline,
     PipelineVersion,
     Run,
-    RunDetails,
     SourceFile,
     Webapp,
     WebappFile,
     WebappVersion,
 )
-from openhexa.companion._util import format_options
 from openhexa.companion.runs import RunStatus
 from openhexa.companion.server.tools import (
     DEFAULT_LIST_LIMIT,
@@ -33,6 +31,7 @@ from openhexa.companion.server.tools import (
     join_notes,
     truncation_note,
 )
+from openhexa.companion.transport import format_options
 
 # Pipeline & run limits.
 DEFAULT_VERSION_LIMIT = 10
@@ -359,16 +358,16 @@ def register(server: MCPServer, access: Access) -> None:
         returns the code that ran when given its version_id.
         """
 
-        def read(client: Client) -> tuple[Run, RunDetails, set[str]]:
+        def read(client: Client) -> tuple[Run, set[str]]:
             found = client.runs.get(run)
-            return found, client.runs.details(run), _run_secret_codes(client, found)
+            return found, _run_secret_codes(client, found)
 
-        found, details, secrets = await access.run(workspace, read)
-        messages = details.messages[-message_limit:]
+        found, secrets = await access.run(workspace, read)
+        messages = found.messages[-message_limit:]
         note = None
-        if len(details.messages) > message_limit:
+        if len(found.messages) > message_limit:
             note = (
-                f"Showing the last {message_limit} of {len(details.messages)} messages. "
+                f"Showing the last {message_limit} of {len(found.messages)} messages. "
                 "Call again with a higher message_limit to see earlier ones."
             )
         return RunInfo(
@@ -381,7 +380,7 @@ def register(server: MCPServer, access: Access) -> None:
                 RunMessageInfo(priority=m.priority, message=m.message, timestamp=m.timestamp)
                 for m in messages
             ],
-            outputs=[RunOutputInfo(type=o.type, name=o.name, size=o.size) for o in details.outputs],
+            outputs=[RunOutputInfo(type=o.type, name=o.name, size=o.size) for o in found.outputs],
             published_dataset_versions=[
                 PublishedVersion(
                     dataset=d.dataset if d.workspace == workspace else f"{d.workspace}/{d.dataset}",
@@ -389,9 +388,9 @@ def register(server: MCPServer, access: Access) -> None:
                     version=d.version,
                     version_id=d.version_id,
                 )
-                for d in details.dataset_versions
+                for d in found.dataset_versions
             ],
-            log_length=len(details.logs),
+            log_length=len(found.logs),
             timeout=found.timeout,
             stopped_by=found.stopped_by,
             note=note,
@@ -424,11 +423,8 @@ def register(server: MCPServer, access: Access) -> None:
         refer to the code of the version that ran, which openhexa_get_pipeline_source
         returns.
         """
-
-        def read(client: Client) -> tuple[Run, str]:
-            return client.runs.get(run), client.runs.details(run).logs
-
-        found, logs = await access.run(workspace, read)
+        found = await access.run(workspace, lambda client: client.runs.get(run))
+        logs = found.logs
         total = len(logs)
         start = max(0, total - length) if offset is None else min(offset, total)
         end = min(start + length, total)

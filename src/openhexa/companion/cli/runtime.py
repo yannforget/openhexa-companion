@@ -1,20 +1,27 @@
-"""Local OpenHEXA API for a local pipeline run.
+"""Standalone in-container runtime and local OpenHEXA API for `hexa local run`.
 
-Runs inside the pipeline image, with its Python (3.13 or later), so it uses only the
-standard library and `graphql-core`, a dependency of the SDK. It answers the SDK's
-GraphQL requests from the local copy of the workspace, forwards the others to
-OpenHEXA with the real token, and refuses remote writes.
+Copied directly into the pipeline container image (Python 3.13+), so it uses only the
+standard library and `graphql-core` (a dependency of `openhexa.sdk`). `hexa local run`
+executes `python /hexa/runtime/runtime.py`, passing run settings as one JSON line on
+stdin; this script starts the loopback OpenHEXA API stand-in, invokes the image's
+entrypoint with `pipeline run`, writes `/hexa/run/summary.json`, and exits with the
+pipeline's exit code.
 """
 
 # ruff: noqa: N802, T201 (handlers are named after GraphQL fields; the run prints)
 
+import base64
 import json
 import mimetypes
+import os
 import re
 import secrets
 import shutil
+import signal
+import subprocess
 import sys
 import threading
+import time
 import traceback
 import urllib.error
 import urllib.parse
@@ -27,6 +34,11 @@ from typing import Any
 from graphql import GraphQLError, OperationDefinitionNode, parse, value_from_ast_untyped
 from graphql.language import FieldNode
 
+# Paths inside the pipeline container.
+LOCAL_WORKSPACE = Path("/hexa/workspace")
+FILES = Path("/home/jovyan/workspace")
+SUMMARY = Path("/hexa/run/summary.json")
+ENTRYPOINT = "/usr/local/bin/entrypoint.sh"
 # URL path of the local dataset files, for downloads and uploads.
 LOCAL_FILES_PATH = "/local/datasets/"
 # Mutations that only read, forwarded like queries.
@@ -66,17 +78,8 @@ class Field:
                     stack.append(child)
 
 
-def _arguments(node: FieldNode, variables: dict[str, Any]) -> dict[str, Any]:
-    return {a.name.value: value_from_ast_untyped(a.value, variables) for a in node.arguments}
-
-
 def read_request(body: dict[str, Any]) -> tuple[str, list[Field]]:
-    """Return the operation type and root fields of a request holding one operation.
-
-    Raises:
-        RefusedError: The request is not valid GraphQL, holds several operations or
-            uses fragments at its root.
-    """
+    """Return the operation type and root fields of a request holding one operation."""
     try:
         document = parse(body.get("query") or "")
     except GraphQLError as err:
@@ -99,65 +102,8 @@ def natural_key(name: str) -> list[Any]:
     ]
 
 
-def _timestamp(path: Path) -> str:
-    return datetime.fromtimestamp(path.stat().st_mtime, UTC).replace(microsecond=0).isoformat()
-
-
-def _content_type(name: str) -> str:
-    return mimetypes.guess_type(name)[0] or "application/octet-stream"
-
-
-def _is_name(name: object) -> bool:
-    """Whether `name` can be a single folder or file name."""
-    return isinstance(name, str) and name not in {"", ".", ".."} and "/" not in name
-
-
-def _inside(root: Path, relative: object) -> Path | None:
-    """Return `root / relative` when it is strictly inside `root`, else None."""
-    if not isinstance(relative, str) or not relative or relative.startswith("/"):
-        return None
-    root = root.resolve()
-    path = (root / relative).resolve()
-    return path if path.is_relative_to(root) and path != root else None
-
-
-def _local_id(value: object, kind: str) -> list[str] | None:
-    """Split a local ID such as `local:version:population/v4`; None for a remote ID."""
-    prefix = f"local:{kind}:"
-    if not isinstance(value, str) or not value.startswith(prefix):
-        return None
-    return value.removeprefix(prefix).split("/", 2)
-
-
-def _page(items: list[Any], arguments: dict[str, Any]) -> dict[str, Any]:
-    page = int(arguments.get("page") or 1)
-    per_page = int(arguments.get("perPage") or 15)
-    start = (page - 1) * per_page
-    return {
-        "items": items[start : start + per_page],
-        "totalPages": max(1, -(-len(items) // per_page)),
-        "totalItems": len(items),
-        "pageNumber": page,
-    }
-
-
-def refusal(names: str) -> str:
-    return (
-        f"Local run refused the remote write {names}: local runs do not change the "
-        "workspace. Use a local copy (for example `hexa local pull datasets/SLUG`), "
-        "or run again with `hexa local run --allow-remote-writes`."
-    )
-
-
 class Router:
-    """Answers each GraphQL request locally, forwards it to OpenHEXA, or refuses it.
-
-    Args:
-        settings: `openhexa_url`, `token`, `workspace` and `allow_remote_writes`.
-        workspace: Folder with the local `datasets/` and `connections/`, each optional.
-        files: Folder of the workspace files.
-        url: URL of the server itself, for download and upload links.
-    """
+    """Answers each GraphQL request locally, forwards it to OpenHEXA, or refuses it."""
 
     def __init__(self, settings: dict[str, Any], workspace: Path, files: Path, url: str) -> None:
         self.settings = settings
@@ -191,7 +137,6 @@ class Router:
         return _json({"data": {fields[0].alias: local[0]["value"]}})
 
     def answer(self, field: Field) -> dict[str, Any] | None:
-        """Return `{"value": ...}` when answered locally, None to forward."""
         handler = getattr(self, f"on_{field.name}", None)
         return handler(field) if handler else None
 
@@ -206,7 +151,11 @@ class Router:
         writes = kind != "query" and not {f.name for f in fields} <= READ_MUTATIONS
         if writes and not self.settings.get("allow_remote_writes"):
             self.record("refused", names)
-            message = refusal(names)
+            message = (
+                f"Local run refused the remote write {names}: local runs do not change the "
+                "workspace. Use a local copy (for example `hexa local pull datasets/SLUG`), "
+                "or run again with `hexa local run --allow-remote-writes`."
+            )
             print(f"hexa: {message}", file=sys.stderr, flush=True)
             return _json({"errors": [{"message": message}]})
         status, content = self.forward(body)
@@ -283,7 +232,6 @@ class Router:
         }
 
     def add_local_datasets(self, workspace: dict[str, Any] | None) -> None:
-        """Add the local datasets to a forwarded `workspace { datasets }` answer."""
         if not workspace or "datasets" not in workspace or not self.datasets.is_dir():
             return
         local = sorted(p.name for p in self.datasets.iterdir() if p.is_dir())
@@ -435,16 +383,8 @@ class Router:
         return {"value": {**OK, "file": self.file_data(version, path)}}
 
 
-def _refused_request(reason: str) -> tuple[int, bytes]:
-    return _json({"errors": [{"message": f"Local run refused a request: {reason}."}]})
-
-
-def _json(value: object) -> tuple[int, bytes]:
-    return 200, json.dumps(value).encode()
-
-
 class Handler(BaseHTTPRequestHandler):
-    """GraphQL at `/graphql/`, and the local dataset files at `/local/datasets/`."""
+    """GraphQL at `/graphql/`, and local dataset files at `/local/datasets/`."""
 
     server: "LocalServer"  # pyrefly: ignore[bad-override-mutable-attribute]
     protocol_version = "HTTP/1.1"
@@ -476,7 +416,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             status, content = self.server.router.handle(json.loads(body or b"{}"))
-        except Exception as err:  # noqa: BLE001 (the boundary: the SDK gets an error to raise)
+        except Exception as err:  # noqa: BLE001 — HTTP boundary returns GraphQL error to SDK
             traceback.print_exc()
             status, content = _json({"errors": [{"message": f"Local server error: {err!r}"}]})
         self.reply(status, content, "application/json")
@@ -522,19 +462,125 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class LocalServer(ThreadingHTTPServer):
-    """The local API, on a free port of the loopback interface.
-
-    Args:
-        settings: See `Router`.
-        workspace: Folder with the local `datasets/` and `connections/`.
-        files: Folder of the workspace files.
-    """
+    """The local API, on a free port of the loopback interface."""
 
     daemon_threads = True
 
     def __init__(self, settings: dict[str, Any], workspace: Path, files: Path) -> None:
         super().__init__(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server_port}"
-        # The only token the server accepts, given to the pipeline instead of the real one.
+        # Only token the server accepts, given to the pipeline instead of the real one.
         self.run_token = secrets.token_urlsafe(32)
         self.router = Router(settings, workspace, files, self.url)
+
+
+def main() -> int:
+    """Start the local API stand-in, run the pipeline entrypoint, and record its summary."""
+    settings = json.loads(sys.stdin.readline())
+    sys.stdin.close()
+    server = LocalServer(settings, LOCAL_WORKSPACE, FILES)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    environment = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("HEXA_", "WORKSPACE_"))
+    }
+    environment.update(
+        {
+            "HEXA_ENVIRONMENT": "LOCAL_PIPELINE",
+            "HEXA_SERVER_URL": server.url,
+            "HEXA_TOKEN": server.run_token,
+            "HEXA_WORKSPACE": settings["workspace"],
+            "HEXA_RUN_ID": settings["run_id"],
+            "HEXA_PIPELINE_CODE": settings["pipeline_code"],
+            "HEXA_PIPELINE_NAME": settings["pipeline_code"],
+            "HEXA_PIPELINE_TYPE": "zipFile",
+            # `current_run.add_file_output` builds an output URI from it.
+            "WORKSPACE_BUCKET_NAME": "local",
+            "PYTHONUNBUFFERED": "1",
+        }
+    )
+    config = base64.b64encode(json.dumps(settings["parameters"]).encode()).decode()
+    started = time.monotonic()
+    # Own session so signals reach the pipeline process (entrypoint.sh does not forward them).
+    child = subprocess.Popen(
+        [ENTRYPOINT, "pipeline", "run", f"--config={config}"],
+        cwd="/home/jovyan",
+        env=environment,
+        stdin=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+    def forward(signum: int, _frame: object) -> None:
+        try:
+            os.killpg(child.pid, signum)
+        except ProcessLookupError:
+            pass
+
+    signal.signal(signal.SIGINT, forward)
+    signal.signal(signal.SIGTERM, forward)
+    code = child.wait()
+    code = code if code >= 0 else 128 - code
+    summary = {
+        **server.router.summary,
+        "exit_code": code,
+        "duration_seconds": round(time.monotonic() - started, 1),
+    }
+    SUMMARY.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    server.shutdown()
+    return code
+
+
+def _arguments(node: FieldNode, variables: dict[str, Any]) -> dict[str, Any]:
+    return {a.name.value: value_from_ast_untyped(a.value, variables) for a in node.arguments}
+
+
+def _timestamp(path: Path) -> str:
+    return datetime.fromtimestamp(path.stat().st_mtime, UTC).replace(microsecond=0).isoformat()
+
+
+def _content_type(name: str) -> str:
+    return mimetypes.guess_type(name)[0] or "application/octet-stream"
+
+
+def _is_name(name: object) -> bool:
+    return isinstance(name, str) and name not in {"", ".", ".."} and "/" not in name
+
+
+def _inside(root: Path, relative: object) -> Path | None:
+    if not isinstance(relative, str) or not relative or relative.startswith("/"):
+        return None
+    root = root.resolve()
+    path = (root / relative).resolve()
+    return path if path.is_relative_to(root) and path != root else None
+
+
+def _local_id(value: object, kind: str) -> list[str] | None:
+    prefix = f"local:{kind}:"
+    if not isinstance(value, str) or not value.startswith(prefix):
+        return None
+    return value.removeprefix(prefix).split("/", 2)
+
+
+def _page(items: list[Any], arguments: dict[str, Any]) -> dict[str, Any]:
+    page = int(arguments.get("page") or 1)
+    per_page = int(arguments.get("perPage") or 15)
+    start = (page - 1) * per_page
+    return {
+        "items": items[start : start + per_page],
+        "totalPages": max(1, -(-len(items) // per_page)),
+        "totalItems": len(items),
+        "pageNumber": page,
+    }
+
+
+def _refused_request(reason: str) -> tuple[int, bytes]:
+    return _json({"errors": [{"message": f"Local run refused a request: {reason}."}]})
+
+
+def _json(value: object) -> tuple[int, bytes]:
+    return 200, json.dumps(value).encode()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

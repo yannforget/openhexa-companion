@@ -1,35 +1,55 @@
-"""`hexa pipelines` commands."""
+"""`hexa pipelines` and `hexa runs` commands."""
 
 import io
 import json
+import time
 import zipfile
 from pathlib import Path
 from typing import get_args
 
 import click
 
-from openhexa.companion import APIError, NotFoundError, PipelineVersion
-from openhexa.companion.cli._context import LazyClient, pass_client
-from openhexa.companion.cli._local import check_targets, local_path, save_stream
-from openhexa.companion.cli._output import (
+from openhexa.companion import APIError, Client, NotFoundError, PipelineVersion, Run, RunOutput
+from openhexa.companion.cli.common import (
+    RUN_FAILED_EXIT_CODE,
+    LazyClient,
+    check_targets,
+    confirm,
     cut,
+    emit,
     fetch_limit,
+    force_option,
+    format_size,
     format_time,
     json_option,
     limit_option,
+    local_path,
     nest,
+    note,
+    parameter_options,
+    pass_client,
     print_json,
     print_table,
+    read_parameters,
+    save_stream,
+    yes_option,
 )
-from openhexa.companion.cli._parameters import parameter_options, read_parameters
-from openhexa.companion.cli._prompt import confirm, yes_option
-from openhexa.companion.cli.runs import exit_on_failure, follow_run
 from openhexa.companion.runs import RunStatus
+
+# Seconds between two checks of a run that is followed.
+POLL_INTERVAL = 5
 
 version_option = click.option(
     "--version",
     "version_name",
     help="Version name or number, such as v3. Defaults to the latest version.",
+)
+
+source_argument = click.argument(
+    "source_dir",
+    metavar="[SOURCE]",
+    type=click.Path(exists=True, file_okay=False, path_type=Path),
+    default=".",
 )
 
 
@@ -61,12 +81,11 @@ def list_pipelines(
         empty=f"No pipelines in workspace {library.workspace}"
         + (f" whose last run is {last_run_status}" if last_run_status else ""),
     )
-    if as_json:
-        print_json(items)
-        return
-    print_table(
-        [(p.code, p.current_version or "", p.schedule or "", p.name) for p in items],
-        ("pipeline", "version", "schedule", "name"),
+    emit(
+        items,
+        as_json=as_json,
+        rows=[(p.code, p.current_version or "", p.schedule or "", p.name) for p in items],
+        headers=("pipeline", "version", "schedule", "name"),
     )
 
 
@@ -76,15 +95,11 @@ def list_pipelines(
 @json_option
 @pass_client
 def show(client: LazyClient, pipeline: str, version_name: str | None, as_json: bool) -> None:
-    """Show a pipeline and a version with its parameters.
-
-    With --json, prints the pipeline with the version as `version`.
-    """
+    """Show a pipeline and a version with its parameters."""
     library = client.get()
     item = library.pipelines.get(pipeline)
     version = library.pipelines.version(pipeline, version_name)
-    if as_json:
-        print_json(nest(item, version=version))
+    if emit(nest(item, version=version), as_json=as_json):
         return
     click.echo(f"{item.name} ({item.code})")
     if item.schedule:
@@ -133,18 +148,14 @@ def run(
 ) -> None:
     """Start a run of PIPELINE on OpenHEXA and print its ID.
 
-    To run code from a local folder on this machine, use `hexa local run`. Parameters
-    without a value use the value configured in OpenHEXA, then the default declared in
-    the code. Follow the run with `hexa runs logs RUN_ID -f`. With --wait, the command
-    exits with code 5 if the run does not succeed. With --json, prints the run.
+    To run code from a local folder on this machine, use `hexa local run`. With --wait,
+    exits with code 5 if the run does not succeed.
     """
     parameters = read_parameters(params, params_file)
     library = client.get()
     try:
         version = library.pipelines.version(pipeline, version_name)
     except NotFoundError as err:
-        # A pipeline folder named like a published pipeline, such as one saved by
-        # `pipelines source`, must not hide it, so the folder is only checked now.
         if Path(pipeline).is_dir():
             raise click.UsageError(
                 f"{err}. {pipeline} is a local folder: `hexa pipelines run` runs a pipeline "
@@ -152,11 +163,9 @@ def run(
             ) from err
         raise
     started = library.runs.start(version, parameters)
-    click.echo(f"Started run {started.id} of {pipeline} version {version.label}", err=True)
+    note(f"Started run {started.id} of {pipeline} version {version.label}")
     result = follow_run(library, started.id, print_logs=not as_json) if wait else started
-    if as_json:
-        print_json(result)
-    else:
+    if not emit(result, as_json=as_json):
         click.echo(result.id)
     if wait:
         exit_on_failure(result)
@@ -171,7 +180,7 @@ def run(
     type=click.Path(file_okay=False, path_type=Path),
     help="Directory to save the source in. Defaults to PIPELINE.",
 )
-@click.option("--force", is_flag=True, help="Replace local files that already exist.")
+@force_option
 @json_option
 @pass_client
 def source(
@@ -183,13 +192,7 @@ def source(
     force: bool,
     as_json: bool,
 ) -> None:
-    """Download the source code of a pipeline version.
-
-    Files go to a folder named after the pipeline, which `hexa local run` takes as the
-    pipeline code. Existing local files are left untouched unless --force is given; the
-    command stops before writing anything if one exists. With --json, prints the paths
-    of the files written.
-    """
+    """Download the source code of a pipeline version."""
     library = client.get()
     version = library.pipelines.version(pipeline, version_name)
     target_dir = output or Path(pipeline)
@@ -199,22 +202,9 @@ def source(
         check_targets((target for _, target in targets), force=force)
         for member, target in targets:
             save_stream([archive.read(member)], target)
-    click.echo(f"Saved version {version.label} of {pipeline} to {target_dir}", err=True)
+    note(f"Saved version {version.label} of {pipeline} to {target_dir}")
     if as_json:
         print_json([str(target) for _, target in targets])
-
-
-source_argument = click.argument(
-    "source_dir",
-    metavar="[SOURCE]",
-    type=click.Path(exists=True, file_okay=False, path_type=Path),
-    default=".",
-)
-SOURCE_HELP = (
-    "SOURCE is a directory with pipeline.py at its root, the current directory by "
-    "default. Hidden files and directories (such as .env, .git and .venv), __pycache__ "
-    "and the workspace directory are not sent."
-)
 
 
 @pipelines.command()
@@ -242,11 +232,7 @@ def create(
     external_link: str | None,
     as_json: bool,
 ) -> None:
-    """Create a pipeline named NAME from the code in SOURCE and print its code.
-
-    OpenHEXA derives the pipeline code from NAME. The code in SOURCE becomes the first
-    version. With --json, prints the first version, whose `pipeline` is the code.
-    """
+    """Create a pipeline named NAME from the code in SOURCE and print its code."""
     version = client.get().pipelines.create(
         name,
         source_dir,
@@ -281,11 +267,7 @@ def publish(
     external_link: str | None,
     as_json: bool,
 ) -> None:
-    """Deploy the code in SOURCE as a new version of PIPELINE.
-
-    This is the deployment: the new version becomes the latest, which runs and
-    schedules use unless they name another. With --json, prints the version.
-    """
+    """Deploy the code in SOURCE as a new version of PIPELINE."""
     version = client.get().pipelines.deploy(
         pipeline,
         source_dir,
@@ -294,14 +276,6 @@ def publish(
         external_link=external_link,
     )
     _report(version, "Published", as_json=as_json)
-
-
-def _report(version: PipelineVersion, action: str, *, as_json: bool) -> None:
-    if as_json:
-        print_json(version)
-        return
-    click.echo(f"{action} version {version.label} of {version.pipeline}", err=True)
-    click.echo(version.pipeline)
 
 
 @pipelines.command()
@@ -336,15 +310,7 @@ def update(
     params_file: Path | None,
     as_json: bool,
 ) -> None:
-    """Change the name, description, schedule or default parameter values of PIPELINE.
-
-    Default values belong to a version: --param and --params-file set those of the
-    latest version, or of --version, keeping the other values. Runs use them unless
-    they give other values. A scheduled pipeline runs its latest version with these
-    values, so OpenHEXA refuses a schedule while a required parameter has none; values
-    given in the same command are set first. Only workspace editors and admins may
-    change a pipeline. With --json, prints the pipeline with the version as `version`.
-    """
+    """Change the name, description, schedule or default parameter values of PIPELINE."""
     if schedule is not None and no_schedule:
         raise click.UsageError("Give either --schedule or --no-schedule, not both")
     parameters = read_parameters(params, params_file)
@@ -361,7 +327,7 @@ def update(
     if parameters:
         version = library.pipelines.set_defaults(version, parameters)
         values = ", ".join(f"{code}={json.dumps(value)}" for code, value in parameters.items())
-        click.echo(f"Set default values of {pipeline} version {version.label}: {values}", err=True)
+        note(f"Set default values of {pipeline} version {version.label}: {values}")
     if changes_pipeline:
         try:
             item = library.pipelines.update(
@@ -379,7 +345,7 @@ def update(
                 f"them with `hexa pipelines show {pipeline}`",
                 err.codes,
             ) from err
-        click.echo(f"Updated pipeline {item.code}", err=True)
+        note(f"Updated pipeline {item.code}")
     else:
         item = library.pipelines.get(pipeline)
     if as_json:
@@ -398,18 +364,14 @@ def delete(client: LazyClient, pipeline: str, yes: bool, as_json: bool) -> None:
     count = len(library.pipelines.versions(pipeline))
     confirm(f"Delete pipeline '{item.code}' and its {count} version(s) and runs", yes=yes)
     library.pipelines.delete(pipeline)
-    click.echo(f"Deleted pipeline {item.code}", err=True)
+    note(f"Deleted pipeline {item.code}")
     if as_json:
         print_json(item)
 
 
 @pipelines.group()
 def versions() -> None:
-    """List and delete the versions of a pipeline.
-
-    VERSION is the name or number of a version, such as v3, as shown by `hexa pipelines
-    versions list`.
-    """
+    """List and delete the versions of a pipeline."""
 
 
 @versions.command("list")
@@ -424,12 +386,11 @@ def list_versions(client: LazyClient, pipeline: str, limit: int, as_json: bool) 
         limit,
         empty=f"Pipeline {pipeline} has no version yet",
     )
-    if as_json:
-        print_json(items)
-        return
-    print_table(
-        [(v.label, format_time(v.created_at), v.description or "") for v in items],
-        ("version", "deployed", "message"),
+    emit(
+        items,
+        as_json=as_json,
+        rows=[(v.label, format_time(v.created_at), v.description or "") for v in items],
+        headers=("version", "deployed", "message"),
     )
 
 
@@ -442,16 +403,166 @@ def list_versions(client: LazyClient, pipeline: str, limit: int, as_json: bool) 
 def delete_version(
     client: LazyClient, pipeline: str, version_name: str, yes: bool, as_json: bool
 ) -> None:
-    """Delete a version of a pipeline with its runs.
-
-    Deleting the latest version makes the previous one the latest. The only version of
-    a pipeline cannot be deleted: delete the pipeline instead. With --json, prints the
-    version.
-    """
+    """Delete a version of a pipeline with its runs."""
     library = client.get()
     version = library.pipelines.version(pipeline, version_name)
     confirm(f"Delete version '{version.label}' of pipeline '{pipeline}' and its runs", yes=yes)
     library.pipelines.delete_version(version)
-    click.echo(f"Deleted version {version.label} of pipeline {pipeline}", err=True)
+    note(f"Deleted version {version.label} of pipeline {pipeline}")
     if as_json:
         print_json(version)
+
+
+# `hexa runs` commands.
+
+
+@click.group()
+def runs() -> None:
+    """Inspect and stop pipeline runs on OpenHEXA.
+
+    Start a run with `hexa pipelines run`. RUN_ID is the ID of a run, as shown by
+    `hexa runs list PIPELINE`.
+    """
+
+
+@runs.command("list")
+@click.argument("pipeline")
+@limit_option("runs", default=20)
+@json_option
+@pass_client
+def list_runs(client: LazyClient, pipeline: str, limit: int, as_json: bool) -> None:
+    """List the runs of a pipeline, newest first."""
+    items = cut(
+        client.get().runs.list(pipeline, limit=fetch_limit(limit)),
+        limit,
+        empty=f"Pipeline {pipeline} has no runs",
+    )
+    emit(
+        items,
+        as_json=as_json,
+        rows=[
+            (
+                r.id,
+                r.status,
+                format_time(r.started_at) if r.started_at else "",
+                f"{r.duration} s",
+                r.version or "",
+                r.trigger or "",
+            )
+            for r in items
+        ],
+        headers=("run", "status", "started", "duration", "version", "trigger"),
+    )
+
+
+@runs.command("show")
+@click.argument("run_id")
+@json_option
+@pass_client
+def show_run(client: LazyClient, run_id: str, as_json: bool) -> None:
+    """Show a run: status, parameters, messages and outputs."""
+    run_item = client.get().runs.get(run_id)
+    if emit(run_item, as_json=as_json):
+        return
+    click.echo(f"Run {run_item.id} of {run_item.pipeline}, version {run_item.version or 'unknown'}")
+    started = format_time(run_item.started_at) if run_item.started_at else "not started"
+    click.echo(f"Status: {run_item.status}, started {started}, {run_item.duration} s")
+    if run_item.user:
+        click.echo(f"Started by: {run_item.user} ({run_item.trigger})")
+    if run_item.stopped_by:
+        click.echo(f"Stopped by: {run_item.stopped_by}")
+    if run_item.timeout and run_item.status in ("failed", "stopped"):
+        click.echo(f"Timeout: {run_item.timeout} s")
+    if run_item.parameters:
+        click.echo("Parameters:")
+        for code, value in run_item.parameters.items():
+            click.echo(f"  {code}={json.dumps(value, ensure_ascii=False)}")
+    if run_item.messages:
+        click.echo("Messages:")
+        for message in run_item.messages:
+            click.echo(f"  {message.priority:<8} {message.message}")
+    _print_outputs(run_item.outputs)
+    for item in run_item.dataset_versions:
+        click.echo(f"Published dataset {item.workspace}/{item.dataset} version {item.version}")
+
+
+@runs.command()
+@click.argument("run_id")
+@click.option("-f", "--follow", is_flag=True, help="Keep printing new logs until the run ends.")
+@json_option
+@pass_client
+def logs(client: LazyClient, run_id: str, follow: bool, as_json: bool) -> None:
+    """Print the logs of a run. With --follow, exits with code 5 if it does not succeed."""
+    library = client.get()
+    run_item = (
+        follow_run(library, run_id, print_logs=not as_json) if follow else library.runs.get(run_id)
+    )
+    if as_json:
+        print_json(run_item)
+    elif not follow:
+        click.echo(run_item.logs, nl=False)
+    if follow:
+        exit_on_failure(run_item)
+
+
+@runs.command()
+@click.argument("run_id")
+@json_option
+@pass_client
+def stop(client: LazyClient, run_id: str, as_json: bool) -> None:
+    """Stop a run. With --json, prints the run, which is terminating."""
+    run_item = client.get().runs.stop(run_id)
+    note(f"Stopping run {run_id}")
+    if as_json:
+        print_json(run_item)
+
+
+def follow_run(library: Client, run_id: str, *, print_logs: bool) -> Run:
+    """Poll a run until it ends, printing new logs to stderr, and return it."""
+    printed = 0
+    status = None
+    while True:
+        run_item = library.runs.get(run_id)
+        if print_logs:
+            # Logs only grow; print what was added since the last check.
+            click.echo(run_item.logs[printed:], nl=False, err=True)
+            printed = len(run_item.logs)
+        if run_item.status != status:
+            note(f"[{run_item.status}]")
+            status = run_item.status
+        if run_item.finished:
+            return run_item
+        time.sleep(POLL_INTERVAL)
+
+
+def exit_on_failure(run_item: Run) -> None:
+    """Exit with code 5 if the run did not succeed."""
+    if run_item.status != "success":
+        raise click.exceptions.Exit(RUN_FAILED_EXIT_CODE)
+
+
+def _report(version: PipelineVersion, action: str, *, as_json: bool) -> None:
+    if emit(version, as_json=as_json):
+        return
+    note(f"{action} version {version.label} of {version.pipeline}")
+    click.echo(version.pipeline)
+
+
+def _print_outputs(outputs: list[RunOutput]) -> None:
+    files = [output for output in outputs if output.type == "file"]
+    tables = [output for output in outputs if output.type == "table"]
+    others = [output for output in outputs if output.type not in ("file", "table")]
+    if files:
+        click.echo("Files:")
+        for output in files:
+            size = f"  ({format_size(output.size)})" if output.size is not None else ""
+            click.echo(f"  {output.name}{size}")
+    if tables:
+        click.echo("Tables:")
+        for output in tables:
+            click.echo(f"  {output.name}")
+    if others:
+        click.echo("Other outputs:")
+        for output in others:
+            location = f": {output.uri}" if output.uri else ""
+            click.echo(f"  {output.name or '(unnamed)'} ({output.type}){location}")

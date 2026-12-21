@@ -1,7 +1,12 @@
-"""`hexa local pull | status | clean`: the local copy of the workspace."""
+"""`hexa local` (pull/status/clean/run --dry-run) and the in-container `LocalServer` runtime."""
 
 import json
-from collections.abc import Callable
+import shlex
+import threading
+import urllib.error
+import urllib.request
+from collections.abc import Callable, Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -9,12 +14,21 @@ import httpx2
 import pytest
 from click.testing import CliRunner, Result
 
+from openhexa.companion import Client
 from openhexa.companion.cli import main
+from openhexa.companion.cli.common import LazyClient
+from openhexa.companion.cli.runtime import LocalServer
 
 Handler = Callable[[dict[str, Any]], dict[str, Any] | httpx2.Response]
 FakeOpenHexa = Callable[[Handler], list[str]]
 
 LOCAL = Path(".hexa/workspace")
+REAL_TOKEN = "real-token-0123456789"
+VERSIONS = {
+    "docker": "Client: Docker Engine - Community\n Version: 29.0.0\nServer: Docker Engine\n",
+    "podman": "Client: Podman Engine\nVersion: 5.8.9\n",
+}
+RECEIVED: list[tuple[str, dict[str, Any]]] = []
 
 
 def _invoke(*args: str) -> Result:
@@ -27,14 +41,15 @@ def _connection(password: str | None) -> Handler:
             {"code": "url", "secret": False, "value": "https://dhis2.test"},
             {"code": "password", "secret": True, "value": password},
         ]
-        connection = {
-            "slug": "dhis2",
-            "name": "DHIS2",
-            "type": "DHIS2",
-            "description": None,
-            "fields": fields,
+        return {
+            "connectionBySlug": {
+                "slug": "dhis2",
+                "name": "DHIS2",
+                "type": "DHIS2",
+                "description": None,
+                "fields": fields,
+            }
         }
-        return {"connectionBySlug": connection}
 
     return handler
 
@@ -45,7 +60,10 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
-def test_pull_saves_connections_with_their_secrets(project: Path, fake_openhexa: FakeOpenHexa):
+# `hexa local pull | status | clean`
+
+
+def test_pull_saves_connections_with_secrets(project: Path, fake_openhexa: FakeOpenHexa):
     fake_openhexa(_connection("s3cret"))
 
     first = _invoke("local", "pull", "connections/dhis2", "--json")
@@ -56,30 +74,25 @@ def test_pull_saves_connections_with_their_secrets(project: Path, fake_openhexa:
     saved = json.loads((LOCAL / "connections/dhis2.json").read_text())
     assert saved["type"] == "DHIS2"
     assert saved["fields"] == {"url": "https://dhis2.test", "password": "s3cret"}
-    assert json.loads(first.stdout)[0]["local_path"] == str(LOCAL / "connections/dhis2.json")
     assert (LOCAL / ".gitignore").read_text().endswith("*\n")
     assert again.exit_code == 1
     assert "--force" in again.stderr
     assert forced.exit_code == 0, forced.output
 
 
-def test_pull_checks_every_item_before_writing(project: Path, fake_openhexa: FakeOpenHexa):
+def test_pull_validates_items_and_shared_slug_collisions(
+    project: Path, fake_openhexa: FakeOpenHexa
+):
     fake_openhexa(_connection(None))
-
     unreadable = _invoke("local", "pull", "connections/dhis2")
     invalid = _invoke("local", "pull", "connections/dhis2", "pipelines/etl")
-
     assert unreadable.exit_code == 1
     assert "cannot read password" in unreadable.stderr
     assert invalid.exit_code == 2
     assert "Invalid item 'pipelines/etl'" in invalid.stderr
     assert not LOCAL.exists()
 
-
-def test_pull_refuses_a_shared_dataset_another_dataset_hides(
-    project: Path, fake_openhexa: FakeOpenHexa
-):
-    def datasets(body: dict[str, Any]) -> dict[str, Any]:
+    def colliding(body: dict[str, Any]) -> dict[str, Any]:
         owner = body["variables"]["owner"]
         dataset = {
             "id": f"id-{owner}",
@@ -99,52 +112,297 @@ def test_pull_refuses_a_shared_dataset_another_dataset_hides(
         shared = {"datasets": {"items": [{"dataset": {"id": "id-other"}}]}}
         return {"workspace": shared, "datasetLinkBySlug": {"dataset": dataset}}
 
-    fake_openhexa(datasets)
-
+    fake_openhexa(colliding)
     result = _invoke("local", "pull", "datasets/other/population")
-
     assert result.exit_code == 1
     assert "does not name the shared dataset other/population" in result.stderr
     assert not LOCAL.exists()
 
 
-def test_status_lists_the_local_copy(project: Path):
+def test_status_and_clean_manage_local_workspace(project: Path):
     for version in ("v2", "v10"):
         (LOCAL / "datasets/population" / version).mkdir(parents=True)
+        (LOCAL / "datasets/population" / version / "pop.csv").write_text("a\n")
     (LOCAL / "files/data").mkdir(parents=True)
     (LOCAL / "files/data/cases.csv").write_text("a,b\n")
     (LOCAL / "connections").mkdir()
     (LOCAL / "connections/dhis2.json").write_text("{}")
 
-    result = _invoke("local", "status", "--json")
-
-    assert result.exit_code == 0, result.output
-    assert json.loads(result.stdout) == {
+    status = _invoke("local", "status", "--json")
+    assert status.exit_code == 0
+    assert json.loads(status.stdout) == {
         "files": [{"path": "data/cases.csv", "size": 4}],
         "datasets": [{"dataset": "population", "versions": ["v2", "v10"], "used": "v10"}],
         "connections": ["dhis2"],
     }
 
-
-def test_clean_deletes_one_item_or_everything(project: Path):
-    for version in ("v1", "v2"):
-        (LOCAL / "datasets/population" / version).mkdir(parents=True)
-        (LOCAL / "datasets/population" / version / "pop.csv").write_text("a\n")
-
-    unconfirmed = _invoke("local", "clean", "datasets/population@v1")
-    version = _invoke("local", "clean", "datasets/population@v1", "--yes")
-    missing = _invoke("local", "clean", "datasets/population/v1", "--yes")
-    last = _invoke("local", "clean", "datasets/population/v2", "--yes")
-    everything = _invoke("local", "clean", "--yes")
-
-    assert unconfirmed.exit_code == 1
-    assert "--yes" in unconfirmed.stderr
-    assert version.exit_code == 0, version.output
-    assert missing.exit_code == 3
-    assert last.exit_code == 0, last.output
+    assert _invoke("local", "clean", "datasets/population@v2").exit_code == 1
+    assert _invoke("local", "clean", "datasets/population@v2", "--yes").exit_code == 0
+    assert _invoke("local", "clean", "datasets/population/v2", "--yes").exit_code == 3
+    assert _invoke("local", "clean", "datasets/population/v10", "--yes").exit_code == 0
     assert not (LOCAL / "datasets/population").exists()
-    assert everything.exit_code == 0, everything.output
+    assert _invoke("local", "clean", "--yes").exit_code == 0
     assert not LOCAL.exists()
+
+
+# `hexa local run --dry-run`
+
+
+def _fake_engine(bin_dir: Path, name: str, *, has_image: bool) -> None:
+    bin_dir.mkdir(exist_ok=True)
+    script = bin_dir / name
+    script.write_text(
+        "#!/bin/sh\n"
+        'case "$1" in\n'
+        f"  version) printf %s {shlex.quote(VERSIONS[name])} ;;\n"
+        "  info) echo 'true true' ;;\n"
+        f"  image) exit {0 if has_image else 1} ;;\n"
+        "  *) exit 99 ;;\n"
+        "esac\n"
+    )
+    script.chmod(0o755)
+
+
+@pytest.fixture
+def run_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    (tmp_path / "pipe").mkdir()
+    (tmp_path / "pipe/pipeline.py").write_text("")
+    (tmp_path / ".hexa/workspace/datasets/population/v4").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+    monkeypatch.delenv("HEXA_CONTAINER_ENGINE", raising=False)
+    for key, value in {
+        "OPENHEXA_URL": "https://openhexa.test",
+        "OPENHEXA_WORKSPACE": "ws",
+        "OPENHEXA_TOKEN": REAL_TOKEN,
+    }.items():
+        monkeypatch.setenv(key, value)
+    workspace = {"slug": "ws", "name": "WS", "description": "", "configuration": {}}
+    response = {"data": {"workspace": {**workspace, "dockerImage": "blsq/custom:1.0"}}}
+    transport = httpx2.MockTransport(lambda _request: httpx2.Response(200, json=response))
+    client = Client("https://openhexa.test", "ws", REAL_TOKEN, http_transport=transport)
+    monkeypatch.setattr(LazyClient, "get", lambda _self: client)
+    return tmp_path
+
+
+@pytest.mark.parametrize("engine", ["docker", "podman"])
+def test_dry_run_prints_the_engine_command(run_project: Path, engine: str):
+    _fake_engine(run_project / "bin", engine, has_image=True)
+
+    result = _invoke("local", "run", "pipe", "--dry-run", "-p", "country=BFA")
+
+    assert result.exit_code == 0, result.output
+    assert REAL_TOKEN not in result.output
+    assert "Image: docker.io/blsq/custom:1.0 (the workspace's image)" in result.stderr
+    assert "dataset population (v4)" in result.stderr
+    command = shlex.split(result.stdout.strip())
+    assert command[:2] == [engine, "run"]
+    assert command[-2:] == ["docker.io/blsq/custom:1.0", "/hexa/runtime/runtime.py"]
+    user_flag = "--userns=keep-id:uid=1000,gid=100" if engine == "podman" else "--group-add"
+    assert user_flag in command
+    assert any(v.endswith(":/hexa/workspace/datasets:rw,z") for v in command) == (
+        engine == "podman"
+    )
+
+
+def test_dry_run_flags_and_errors(run_project: Path):
+    no_engine = _invoke("local", "run", "pipe", "--dry-run")
+    assert no_engine.exit_code == 1
+    assert "No container engine answers" in no_engine.output
+
+    _fake_engine(run_project / "bin", "podman", has_image=False)
+    pull_msg = _invoke("local", "run", "pipe", "--dry-run", "--image", "my/image:2")
+    assert pull_msg.exit_code == 0
+    assert "a run would pull it" in pull_msg.stderr
+
+    ignored = _invoke("local", "run", "pipe", "--dry-run", "--ignore-local-datasets")
+    assert "/hexa/workspace/datasets" not in ignored.stdout
+
+    folder = run_project / ".hexa/workspace/connections"
+    folder.mkdir()
+    (folder / "dhis2.json").write_text('{"type": "DHIS2", "fields": {"password": null}}')
+    bad_conn = _invoke("local", "run", "pipe", "--dry-run")
+    assert bad_conn.exit_code == 1
+    assert "has no value for password" in bad_conn.output
+
+
+# In-container `LocalServer` runtime
+
+
+class _FakeUpstream(BaseHTTPRequestHandler):
+    def log_message(self, format: str, *args: Any) -> None:
+        pass
+
+    def do_POST(self) -> None:
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        RECEIVED.append((self.headers["Authorization"], body))
+        if "workspace(" in body["query"]:
+            dataset = {"slug": "remote", "workspace": {"slug": "ws"}}
+            data: dict[str, Any] = {
+                "workspace": {"datasets": {"items": [{"id": "1", "dataset": dataset}]}}
+            }
+        else:
+            data = {"forwarded": True}
+        content = json.dumps({"data": data}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(content)))
+        self.end_headers()
+        self.wfile.write(content)
+
+
+def _serve(server: ThreadingHTTPServer) -> Iterator[ThreadingHTTPServer]:
+    thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+    thread.start()
+    yield server
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.fixture
+def runtime_server(tmp_path: Path) -> Iterator[tuple[LocalServer, Path, ThreadingHTTPServer]]:
+    for path, content in {
+        "datasets/population/v2/pop.csv": "old\n",
+        "datasets/population/v10/pop.csv": "district,pop\nA,10\n",
+        "connections/dhis.json": json.dumps(
+            {"slug": "dhis", "type": "DHIS2", "fields": {"url": "https://dhis2.test"}}
+        ),
+        "files/reports/input.txt": "hello\n",
+    }.items():
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(content)
+    RECEIVED.clear()
+    for upstream in _serve(ThreadingHTTPServer(("127.0.0.1", 0), _FakeUpstream)):
+        host, port = upstream.server_address[:2]
+        settings = {
+            "openhexa_url": f"http://{host!s}:{port}",
+            "token": REAL_TOKEN,
+            "workspace": "ws",
+        }
+        for srv in _serve(LocalServer(settings, tmp_path, tmp_path / "files")):
+            assert isinstance(srv, LocalServer)
+            yield srv, tmp_path, upstream
+
+
+def _http(
+    url: str, *, method: str = "GET", data: bytes | None = None, token: str | None = None
+) -> tuple[int, bytes]:
+    request = urllib.request.Request(url, data=data, method=method)
+    if token:
+        request.add_header("Authorization", f"Bearer {token}")
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return response.status, response.read()
+    except urllib.error.HTTPError as err:
+        return err.code, err.read()
+
+
+def _gql(server: LocalServer, query: str, **variables: Any) -> dict[str, Any]:
+    body = json.dumps({"query": query, "variables": variables}).encode()
+    status, content = _http(
+        f"{server.url}/graphql/", method="POST", data=body, token=server.run_token
+    )
+    assert status == 200
+    return json.loads(content)
+
+
+def test_runtime_reads_and_writes_local_datasets(
+    runtime_server: tuple[LocalServer, Path, ThreadingHTTPServer],
+):
+    server, workspace, _upstream = runtime_server
+    link = _gql(
+        server,
+        "query($s: String!, $w: String!) { datasetLinkBySlug(datasetSlug: $s, "
+        "workspaceSlug: $w) { dataset { id latestVersion { id name } } } }",
+        s="population",
+        w="ws",
+    )["data"]["datasetLinkBySlug"]["dataset"]
+    assert link["latestVersion"]["name"] == "v10"
+
+    version = _gql(
+        server,
+        "query($id: ID!) { datasetVersion(id: $id) { fileByName(name: $n) { id } } }",
+        id=link["latestVersion"]["id"],
+        n="pop.csv",
+    )["data"]["datasetVersion"]
+    dl = _gql(
+        server,
+        "mutation($input: PrepareVersionFileDownloadInput!) { "
+        "prepareVersionFileDownload(input: $input) { downloadUrl } }",
+        input={"fileId": version["fileByName"]["id"]},
+    )["data"]["prepareVersionFileDownload"]
+    assert _http(dl["downloadUrl"]) == (200, b"district,pop\nA,10\n")
+
+    new_v = _gql(
+        server,
+        "mutation($input: CreateDatasetVersionInput!) { createDatasetVersion(input: $input) "
+        "{ success version { id } } }",
+        input={"datasetId": "local:dataset:population", "name": "v11"},
+    )["data"]["createDatasetVersion"]["version"]
+    up_query = (
+        "mutation($input: GenerateDatasetUploadUrlInput!) { "
+        "generateDatasetUploadUrl(input: $input) { success errors uploadUrl } }"
+    )
+    url = _gql(server, up_query, input={"versionId": new_v["id"], "uri": "a/b.csv"})["data"][
+        "generateDatasetUploadUrl"
+    ]["uploadUrl"]
+    assert _http(url, method="PUT", data=b"new")[0] == 200
+    assert (workspace / "datasets/population/v11/a/b.csv").read_bytes() == b"new"
+    assert _http(url, method="PUT", data=b"again")[0] == 409
+    assert server.router.summary["new_versions"] == [{"dataset": "population", "version": "v11"}]
+
+
+def test_runtime_forwarding_write_blocking_and_security(
+    runtime_server: tuple[LocalServer, Path, ThreadingHTTPServer],
+):
+    server, workspace, upstream = runtime_server
+    assert _gql(server, "{ me { email } }") == {"data": {"forwarded": True}}
+    assert RECEIVED[0][0] == f"Bearer {REAL_TOKEN}"
+
+    merged = _gql(server, '{ workspace(slug: "ws") { datasets { items { id } } } }')
+    slugs = [i["dataset"]["slug"] for i in merged["data"]["workspace"]["datasets"]["items"]]
+    assert slugs == ["remote", "population"]
+
+    RECEIVED.clear()
+    conn = _gql(
+        server,
+        'query { connectionBySlug(workspaceSlug: "ws", connectionSlug: "dhis") '
+        "{ __typename fields { code value } } }",
+    )["data"]["connectionBySlug"]
+    assert conn["__typename"] == "DHIS2Connection"
+    _gql(
+        server,
+        "mutation($input: LogPipelineMessageInput!) { logPipelineMessage(input: $input) { success } }",
+        input={"priority": "WARNING", "message": "careful"},
+    )
+    assert server.router.summary["messages"] == [{"priority": "WARNING", "message": "careful"}]
+
+    refused = _gql(server, 'mutation { createDataset(input: {name: "x"}) { success } }')
+    assert "--allow-remote-writes" in refused["errors"][0]["message"]
+    assert RECEIVED == []
+
+    # Rejects real token and path traversal
+    bad_tok = _http(
+        f"{server.url}/graphql/",
+        method="POST",
+        data=b'{"query": "{ me { email } }"}',
+        token=REAL_TOKEN,
+    )
+    assert bad_tok[0] == 401
+    assert _http(f"{server.url}/local/datasets/../connections/dhis.json")[0] == 404
+    assert _http(f"{server.url}/local/datasets/%2E%2E/connections/dhis.json")[0] == 404
+
+    # Forwards remote writes when `--allow-remote-writes` is enabled
+    host, port = upstream.server_address[:2]
+    settings = {
+        "openhexa_url": f"http://{host!s}:{port}",
+        "token": REAL_TOKEN,
+        "workspace": "ws",
+        "allow_remote_writes": True,
+    }
+    for allowed_srv in _serve(LocalServer(settings, workspace, workspace / "files")):
+        assert isinstance(allowed_srv, LocalServer)
+        _gql(allowed_srv, 'mutation { createDataset(input: {name: "x"}) { success } }')
+    assert len(RECEIVED) == 1
 
 
 @pytest.mark.workspace

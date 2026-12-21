@@ -77,11 +77,6 @@ class OwnershipVerifier:
             case "pipeline_run":
                 data = await self._query(auth, _PIPELINE_RUN_OWNER, {"id": check.identifier})
                 return _slug(data, "pipelineRun", "pipeline", "workspace", "slug") == auth.workspace
-            case "saved_query":
-                data = await self._query(
-                    auth, _SAVED_QUERY_OWNER, {"id": check.identifier, "workspace": auth.workspace}
-                )
-                return _slug(data, "savedQuery", "workspace", "slug") == auth.workspace
             case "saved_query_slug":
                 data = await self._query(auth, _SAVED_QUERY_SLUG_OWNER, {"slug": check.identifier})
                 return _slug(data, "savedQueryBySlug", "workspace", "slug") == auth.workspace
@@ -165,10 +160,6 @@ _PIPELINE_VERSION_OWNER = (
 )
 _PIPELINE_RUN_OWNER = (
     "query ProxyRunOwner($id: UUID!) { pipelineRun(id: $id) { pipeline { workspace { slug } } } }"
-)
-_SAVED_QUERY_OWNER = (
-    "query ProxySavedQueryOwner($id: ID!, $workspace: String!) "
-    "{ savedQuery(id: $id, workspaceSlug: $workspace) { workspace { slug } } }"
 )
 _SAVED_QUERY_SLUG_OWNER = (
     "query ProxySavedQuerySlugOwner($slug: String!) "

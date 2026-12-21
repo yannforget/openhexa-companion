@@ -243,19 +243,17 @@ def _pipeline_object(body: Mapping[str, Any], workspaces: set[str]) -> dict[str,
         return {"pipelineVersion": _pipeline_version() if found else None}
     if "cases" not in workspaces or body["variables"]["id"] != RUN_ID:
         return {"pipelineRun": None}
-    if "logs" in body["query"]:
-        return {
-            "pipelineRun": {
-                "pipeline": pipeline,
-                "logs": RUN_LOGS,
-                "messages": [],
-                "outputs": [],
-                "datasetVersions": [
-                    {"id": VERSION_ID, "name": "v1", "dataset": pipeline | {"slug": "stats"}}
-                ],
-            }
+    return {
+        "pipelineRun": {
+            **_run("failed", {"year": 2025, "api_key": "run-secret"}),
+            "logs": RUN_LOGS,
+            "messages": [],
+            "outputs": [],
+            "datasetVersions": [
+                {"id": VERSION_ID, "name": "v1", "dataset": pipeline | {"slug": "stats"}}
+            ],
         }
-    return {"pipelineRun": _run("failed", {"year": 2025, "api_key": "run-secret"})}
+    }
 
 
 def _pipeline_change(body: Mapping[str, Any], workspaces: set[str]) -> dict[str, Any]:

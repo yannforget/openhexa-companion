@@ -10,7 +10,7 @@ install and configure `hexa`.
 - [`hexa database`](#hexa-database): Inspect and query the workspace PostgreSQL database.
 - [`hexa datasets`](#hexa-datasets): Read and publish datasets.
 - [`hexa files`](#hexa-files): Read and write the workspace files, shared by pipelines and notebooks.
-- [`hexa local`](#hexa-local): Run pipelines on this machine, with a local copy of the workspace.
+- [`hexa local`](#hexa-local): Run pipelines locally and manage the local copy of the workspace.
 - [`hexa pipelines`](#hexa-pipelines): Read, publish and run pipelines on OpenHEXA.
 - [`hexa queries`](#hexa-queries): Read and save the SQL queries of the workspace's Data Studio.
 - [`hexa runs`](#hexa-runs): Inspect and stop pipeline runs on OpenHEXA.
@@ -76,25 +76,13 @@ read it with --file (use `-` for stdin).
 - `-f, --file FILE`: Read the SQL statement from a file, or `-` for standard input.
 - `-n, --limit INTEGER RANGE`: Maximum number of rows to show. [default: 50; x>=1]
 
-**`hexa database credentials`**
-
-Show how to connect to the workspace database, with the password hidden by default.
-
-- `--read-only`: Credentials of a user that may only read.
-- `--show-secrets`: Print secret values. Only use on your own machine, never in shared logs.
-
 **`hexa database exec COMMAND...`**
 
 Run COMMAND connected to the workspace database, and exit with its exit code.
 
-COMMAND gets PGHOST, PGPORT, PGDATABASE, PGUSER, PGPASSWORD and DATABASE_URL, which
-psql, most PostgreSQL drivers and many tools read, so the password never has to be
-shown. Put `--` before COMMAND, for example `hexa database exec -- psql -c "select
-count(*) from cases"` or `hexa database exec -- python analyse.py`.
-
-COMMAND connects as the read-only user unless --write is given. Only workspace
-editors and admins, and organization admins and owners, get the credentials. With
---json, only errors are printed as JSON: COMMAND prints what it prints.
+COMMAND gets PGHOST, PGPORT, PGDATABASE, PGUSER, PGPASSWORD and DATABASE_URL, so the
+password never has to be printed. Put `--` before COMMAND, for example
+`hexa database exec -- psql -c "select count(*) from cases"`.
 
 - `--write`: Connect as the user that may also write.
 
@@ -310,25 +298,38 @@ With --json, prints the file or directory deleted.
 
 ## `hexa local`
 
-Run pipelines on this machine, with a local copy of the workspace.
+Run pipelines locally and manage the local copy of the workspace.
 
-The local copy is in .hexa/workspace/ of the current directory, so run these
-commands from the project root. It holds workspace files, dataset versions and
-connections, and mirrors their names: an ITEM is a path in it, such as
-files/data/cases.csv, datasets/population or connections/dhis2-prod.
+Local copies live in .hexa/workspace/ (excluded from Git). `hexa local run` reads
+them instead of the workspace, and refuses changes to the workspace unless
+--allow-remote-writes is given.
+
+**`hexa local pull ITEMS...`**
+
+Copy workspace files, dataset versions and connections into .hexa/workspace/.
+
+Each ITEM names what to copy: files/PATH (or files), datasets/DATASET (or
+datasets/DATASET@VERSION), or connections/SLUG (with secrets).
+
+- `--force`: Replace local files that already exist.
+
+**`hexa local status`**
+
+Show what the local copy in .hexa/workspace/ holds.
+
+**`hexa local clean [ITEM]`**
+
+Delete the local copy of ITEM, or the whole local copy by default.
+
+- `-y, --yes`: Do not ask for confirmation.
 
 **`hexa local run [SOURCE]`**
 
 Run the pipeline in SOURCE locally, without deploying it.
 
-SOURCE is a directory with pipeline.py, the current directory by default. The
-pipeline runs in a container, with the image of hosted runs. It reads the copies of
-workspace files, datasets and connections in .hexa/workspace/, where `hexa local
-pull` saves them, and the rest from the workspace. It cannot change the workspace
-unless --allow-remote-writes is given. To run a published pipeline on OpenHEXA, use
-`hexa pipelines run`.
-
-The command exits with the pipeline's exit code, or 130 when interrupted.
+SOURCE is a directory with pipeline.py, the current directory by default. Reads
+local copies from .hexa/workspace/ and everything else from the workspace; remote
+writes are blocked unless --allow-remote-writes is given.
 
 - `-p, --param CODE=VALUE`: Value of a parameter. VALUE is read as JSON if it can be (42, true, ["a","b"]), as a string otherwise. Repeat for each parameter.
 - `--params-file FILE`: JSON file with parameter values by code; --param values take precedence.
@@ -338,43 +339,6 @@ The command exits with the pipeline's exit code, or 130 when interrupted.
 - `--ignore-local-connections`: Read every connection from the workspace, even those with a local file.
 - `--allow-remote-writes`: Let the pipeline change the workspace, such as creating dataset versions.
 - `--dry-run`: Run the checks and print the engine command, then stop.
-
-**`hexa local pull ITEMS...`**
-
-Copy workspace files, dataset versions and connections into .hexa/workspace/.
-
-Each ITEM names what to copy by its place in the local copy: files/PATH for a file
-or directory, which keeps its full path, or files for all the workspace files;
-datasets/DATASET for the latest version of a dataset, or datasets/DATASET@VERSION;
-connections/SLUG for a connection, with its secret values.
-
-DATASET is a slug, or WORKSPACE/SLUG for a shared dataset, which is saved under its
-slug as pipelines name it. Datasets take @VERSION rather than --version, since
-one command can pull several datasets. `hexa local run` reads the copies instead of
-the workspace. Every item is checked before anything is written: existing local
-files are left untouched unless --force is given. With --json, prints the items
-copied, with their `files`.
-
-- `--force`: Replace local files that already exist.
-
-**`hexa local status`**
-
-Show what the local copy in .hexa/workspace/ holds.
-
-Lists the number of workspace files, the versions of each dataset with the one
-`hexa local run` reads (the greatest in natural order, so v10 comes after v2), and
-the connections. With --json, prints {"files", "datasets", "connections"}.
-
-**`hexa local clean [ITEM]`**
-
-Delete the local copy of ITEM, or the whole local copy by default.
-
-ITEM is a folder of .hexa/workspace/, such as files, files/reports,
-datasets/population, datasets/population/v3 (or datasets/population@v3) or
-connections/dhis2-prod. `hexa local run` then reads it from the workspace again.
-With --json, prints the item deleted, with its number of `files`.
-
-- `-y, --yes`: Do not ask for confirmation.
 
 ## `hexa pipelines`
 
@@ -393,18 +357,14 @@ List the pipelines of the workspace.
 
 Show a pipeline and a version with its parameters.
 
-With --json, prints the pipeline with the version as `version`.
-
 - `--version TEXT`: Version name or number, such as v3. Defaults to the latest version.
 
 **`hexa pipelines run PIPELINE`**
 
 Start a run of PIPELINE on OpenHEXA and print its ID.
 
-To run code from a local folder on this machine, use `hexa local run`. Parameters
-without a value use the value configured in OpenHEXA, then the default declared in
-the code. Follow the run with `hexa runs logs RUN_ID -f`. With --wait, the command
-exits with code 5 if the run does not succeed. With --json, prints the run.
+To run code from a local folder on this machine, use `hexa local run`. With --wait,
+exits with code 5 if the run does not succeed.
 
 - `--version TEXT`: Version name or number, such as v3. Defaults to the latest version.
 - `-p, --param CODE=VALUE`: Value of a parameter. VALUE is read as JSON if it can be (42, true, ["a","b"]), as a string otherwise. Repeat for each parameter.
@@ -415,11 +375,6 @@ exits with code 5 if the run does not succeed. With --json, prints the run.
 
 Download the source code of a pipeline version.
 
-Files go to a folder named after the pipeline, which `hexa local run` takes as the
-pipeline code. Existing local files are left untouched unless --force is given; the
-command stops before writing anything if one exists. With --json, prints the paths
-of the files written.
-
 - `--version TEXT`: Version name or number, such as v3. Defaults to the latest version.
 - `-o, --output DIRECTORY`: Directory to save the source in. Defaults to PIPELINE.
 - `--force`: Replace local files that already exist.
@@ -427,9 +382,6 @@ of the files written.
 **`hexa pipelines create NAME [SOURCE]`**
 
 Create a pipeline named NAME from the code in SOURCE and print its code.
-
-OpenHEXA derives the pipeline code from NAME. The code in SOURCE becomes the first
-version. With --json, prints the first version, whose `pipeline` is the code.
 
 - `-d, --description TEXT`: What the pipeline does.
 - `--name TEXT`: Name of the first version. Defaults to v1.
@@ -440,9 +392,6 @@ version. With --json, prints the first version, whose `pipeline` is the code.
 
 Deploy the code in SOURCE as a new version of PIPELINE.
 
-This is the deployment: the new version becomes the latest, which runs and
-schedules use unless they name another. With --json, prints the version.
-
 - `--name TEXT`: Name of the new version. Defaults to its number.
 - `-m, --message TEXT`: What changed in this version.
 - `--link URL`: URL with more about the version, such as its commit.
@@ -450,13 +399,6 @@ schedules use unless they name another. With --json, prints the version.
 **`hexa pipelines update PIPELINE`**
 
 Change the name, description, schedule or default parameter values of PIPELINE.
-
-Default values belong to a version: --param and --params-file set those of the
-latest version, or of --version, keeping the other values. Runs use them unless
-they give other values. A scheduled pipeline runs its latest version with these
-values, so OpenHEXA refuses a schedule while a required parameter has none; values
-given in the same command are set first. Only workspace editors and admins may
-change a pipeline. With --json, prints the pipeline with the version as `version`.
 
 - `--name TEXT`: Rename the pipeline. Its code does not change.
 - `-d, --description TEXT`: What the pipeline does.
@@ -476,9 +418,6 @@ Delete a pipeline with its versions and runs. With --json, prints the pipeline.
 
 List and delete the versions of a pipeline.
 
-VERSION is the name or number of a version, such as v3, as shown by `hexa pipelines
-versions list`.
-
 **`hexa pipelines versions list PIPELINE`**
 
 List the versions of a pipeline, newest first.
@@ -488,10 +427,6 @@ List the versions of a pipeline, newest first.
 **`hexa pipelines versions delete PIPELINE VERSION`**
 
 Delete a version of a pipeline with its runs.
-
-Deleting the latest version makes the previous one the latest. The only version of
-a pipeline cannot be deleted: delete the pipeline instead. With --json, prints the
-version.
 
 - `-y, --yes`: Do not ask for confirmation.
 
@@ -506,54 +441,22 @@ Run a query with `hexa database exec -- psql -c "$(hexa queries sql SLUG)"`.
 
 List the saved queries, most recently updated first.
 
-Find queries by keywords with `hexa search -t query`.
-
 - `-n, --limit INTEGER RANGE`: Maximum number of queries to show. Defaults to all. [x>=1]
 
 **`hexa queries show SLUG`**
 
 Show a saved query: its details, then its SQL.
 
-Use `hexa queries sql` to print only the SQL.
-
 **`hexa queries sql SLUG`**
 
 Print only the SQL of a saved query, to pipe or save it.
-
-With --json, prints the query, whose `sql` is the SQL.
 
 **`hexa queries create NAME FILE`**
 
 Save the SQL in FILE, or - for stdin, as a query named NAME.
 
-OpenHEXA does not check the SQL: run it first. The query is private unless --shared.
-
 - `-d, --description TEXT`: What the query is for.
 - `--shared`: Let every workspace member see the query.
-
-**`hexa queries update SLUG`**
-
-Change a saved query: its SQL, name, description or visibility.
-
-OpenHEXA keeps the previous SQL in the query's history and does not check the new
-one: run it first. Only the author may change a private query or share and unshare
-a query; workspace editors and admins, and organization admins and owners, may also
-change a shared one. With --json, prints the query.
-
-- `--sql FILENAME`: Replace the SQL with the content of this file, or - for stdin.
-- `--name TEXT`: Rename the query. Its slug does not change.
-- `-d, --description TEXT`: What the query is for.
-- `--shared / --private`: Let every workspace member see the query, or only its author.
-
-**`hexa queries delete SLUG`**
-
-Delete a saved query.
-
-Only the author may delete a private query; workspace editors and admins, and
-organization admins and owners, may also delete a shared one. With --json, prints the
-query deleted.
-
-- `-y, --yes`: Do not ask for confirmation.
 
 ## `hexa runs`
 
@@ -572,19 +475,9 @@ List the runs of a pipeline, newest first.
 
 Show a run: status, parameters, messages and outputs.
 
-File outputs are printed as paths in the workspace files: print one with `hexa files
-read PATH` or save it with `hexa files download PATH`. Get a published dataset
-version with `hexa datasets download DATASET --version VERSION`. Use `hexa runs
-logs` for the full output of the pipeline. With --json, prints the run with its
-`messages`, `outputs` (the path of a file output is its `name`) and
-`dataset_versions`.
-
 **`hexa runs logs RUN_ID`**
 
-Print the logs of a run.
-
-With --follow, the command exits with code 5 if the run does not succeed. With
---json, prints the run with its `logs` once it is followed to the end.
+Print the logs of a run. With --follow, exits with code 5 if it does not succeed.
 
 - `-f, --follow`: Keep printing new logs until the run ends.
 
@@ -599,11 +492,8 @@ Stop a run. With --json, prints the run, which is terminating.
 Find datasets, pipelines, webapps, saved queries and tables matching any word of QUERY.
 
 Searches names, slugs, descriptions and pipeline tags, ignoring case and accents.
-Datasets shared with the workspace are included, and saved queries you can see;
-database tables are searched by name. Give
-alternatives at once, such as `malaria paludisme`. Without QUERY, lists the most
-recently updated items. With --json, prints the matching items, each with the
-`extract` that matched.
+Give alternatives at once, such as `malaria paludisme`. Without QUERY, lists the
+most recently updated items. With --json, prints matching items with `extract`.
 
 - `-t, --type [dataset|pipeline|webapp|query|table]`: Only search this type. Repeat for several.
 - `-n, --limit INTEGER RANGE`: Maximum number of matches to show. [default: 20; x>=1]
@@ -630,10 +520,8 @@ With --json, prints the webapp with its `files` and latest `versions`.
 
 Download the files of a static webapp, as it serves them by default.
 
-Files of 10 MB or more cannot be read through the API: the others are saved, those
-are listed, and the command exits with an error so the copy is not taken as
-complete. With --json, prints every file with its `local_path`, and `skipped` true
-for files not saved.
+With --json, prints every file with its `local_path`, and `skipped` true for files
+of 10 MB or more that the API cannot return.
 
 - `--version TEXT`: ID of a version, as shown by `hexa webapps versions list`. Defaults to the one the webapp serves.
 - `-o, --output DIRECTORY`: Directory to save the files in. Defaults to WEBAPP.
@@ -643,11 +531,6 @@ for files not saved.
 
 Create a static webapp named NAME from the site in SOURCE and print its slug.
 
-SOURCE is a directory with index.html at its root, such as a build output, the
-current directory by default. OpenHEXA derives the slug from NAME. See `hexa
-webapps publish` for the files sent. With --json, prints the webapp with the paths
-`uploaded`.
-
 - `-d, --description TEXT`: What the webapp shows.
 - `--public`: Let anyone open it without signing in.
 - `--scope [user_read|datasets_read|datasets_write|files_read|files_write|database_read|pipelines_read|pipelines_run]`: An OpenHEXA operation the webapp may perform for the person viewing it. Repeat for each scope.
@@ -656,31 +539,10 @@ webapps publish` for the files sent. With --json, prints the webapp with the pat
 
 Publish the site in SOURCE as a new version of WEBAPP and serve it.
 
-SOURCE is a directory with index.html at its root, such as a build output, the
-current directory by default. The webapp ends up with exactly the files of SOURCE;
-files no longer there are removed. Hidden files and directories (such as .env and
-.git), node_modules and __pycache__ are not sent. The new version is live at once,
-even if an earlier version was served again with `hexa webapps update --version`.
-With --json, prints the webapp with the paths `uploaded` and `deleted`.
+SOURCE is a directory with index.html at its root, the current directory by default.
+Hidden files/directories, node_modules and __pycache__ are not sent.
 
 - `-m, --message TEXT`: What changed in this version.
-
-**`hexa webapps update WEBAPP`**
-
-Change the settings of WEBAPP, or the version it serves.
-
---version serves an earlier version, to roll back a publication; newer versions are
-kept, so you can serve them again. `hexa webapps publish` publishes a new version and
-serves it. Making the webapp public or giving it scopes that change data prints a
-warning. Only workspace editors and admins may change a webapp. With --json, prints
-the webapp.
-
-- `--name TEXT`: Rename the webapp. Its slug and URL do not change.
-- `-d, --description TEXT`: What the webapp shows.
-- `--public / --private`: Let anyone open it without signing in, or only workspace members.
-- `--scope [user_read|datasets_read|datasets_write|files_read|files_write|database_read|pipelines_read|pipelines_run]`: An OpenHEXA operation the webapp may perform for the person viewing it. Replaces the current scopes; repeat for each scope.
-- `--no-scopes`: Remove every scope.
-- `--version TEXT`: Serve this version of a static webapp: its ID or the start of it, as shown by `hexa webapps versions list`.
 
 **`hexa webapps delete WEBAPP`**
 
@@ -696,8 +558,6 @@ List the versions of a static webapp.
 
 List the versions of a static webapp, newest first.
 
-Give a version's ID to `hexa webapps download --version`.
-
 - `-n, --limit INTEGER RANGE`: Maximum number of versions to show. [default: 20; x>=1]
 
 ## `hexa workspace`
@@ -708,22 +568,17 @@ Read and edit the workspace configured in .env.
 
 Show the workspace and check the configuration.
 
-Prints the OpenHEXA URL, the email of the user the token belongs to, and the
-workspace: name, Docker image, configuration and homepage. With --json, prints the
-workspace with `url` and `user`.
+With --json, prints the workspace with `url` and `user`.
 
 **`hexa workspace homepage`**
 
 Print the workspace homepage, in Markdown.
 
-The homepage documents the workspace for its members and for assistants. Change it
-with `hexa workspace update --homepage`. With --json, prints the workspace, whose
-`description` is the homepage.
+Change it with `hexa workspace update --homepage`. With --json, prints the
+workspace, whose `description` is the homepage.
 
 **`hexa workspace update`**
 
-Change the workspace homepage.
-
-Only workspace editors and admins may change it. With --json, prints the workspace.
+Change the workspace homepage. With --json, prints the workspace.
 
 - `--homepage FILENAME`: Replace the homepage with the Markdown in this file, or - for stdin. [required]

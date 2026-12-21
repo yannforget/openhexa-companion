@@ -7,7 +7,7 @@ import httpx2
 import pytest
 
 from openhexa.companion import Client
-from openhexa.companion.cli._context import LazyClient
+from openhexa.companion.cli.common import LazyClient
 
 ENV_FILE = Path(__file__).parent.parent / ".env"
 
@@ -43,7 +43,13 @@ def saved_query_slugs(client: Client) -> Iterator[list[str]]:
     slugs: list[str] = []
     yield slugs
     for slug in slugs:
-        client.saved_queries.delete(slug)
+        query = client._transport.query(
+            "query($slug: String!) { savedQueryBySlug(slug: $slug) { id } }", {"slug": slug}
+        )["savedQueryBySlug"]
+        if query:
+            client._transport.mutate(
+                "deleteSavedQuery", {"id": query["id"]}, action=f"clean up saved query '{slug}'"
+            )
 
 
 # Answers a GraphQL request body with the `data` of the response, or an HTTP response.
@@ -63,7 +69,6 @@ def fake_openhexa(monkeypatch: pytest.MonkeyPatch) -> Callable[[Handler], list[s
 
         def respond(request: httpx2.Request) -> httpx2.Response:
             if request.url.path != "/graphql/":
-                # A signed storage URL: the handler gets its URL instead of a body.
                 answer = handler({"url": str(request.url)})
                 assert isinstance(answer, httpx2.Response)
                 return answer

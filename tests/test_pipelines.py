@@ -1,12 +1,16 @@
+"""Pipeline packaging, deployment, scheduling and runs."""
+
+import base64
+import io
 import time
 import uuid
+import zipfile
 from pathlib import Path
 
 import pytest
 
 from openhexa.companion import APIError, Client, InvalidInputError, NotFoundError
-
-pytestmark = pytest.mark.workspace
+from openhexa.companion.pipelines import package_pipeline
 
 # Pipeline of the demo workspace with several versions and finished runs.
 DEMO_PIPELINE = "pi-demo-monthly-quality"
@@ -29,7 +33,47 @@ if __name__ == "__main__":
     companion_test()
 """
 
+SCHEDULED_CODE = """
+from openhexa.sdk import parameter, pipeline
 
+
+@pipeline(name="companion schedule test")
+@parameter("country", type=str, required=True)
+@parameter("year", type=int, default=2025)
+def companion_schedule_test(country, year):
+    pass
+"""
+
+
+def test_package_pipeline_skips_local_files(tmp_path: Path):
+    files = [
+        "pipeline.py",
+        "lib/helpers.py",
+        ".env",
+        ".venv/lib/site.py",
+        "lib/__pycache__/helpers.pyc",
+        "workspace/data.csv",
+    ]
+    for name in files:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("")
+    (tmp_path / "pipeline.py").write_text('@pipeline(name="x", timeout=120)\ndef x():\n    pass\n')
+
+    encoded, timeout = package_pipeline(tmp_path)
+
+    with zipfile.ZipFile(io.BytesIO(base64.b64decode(encoded))) as archive:
+        assert sorted(archive.namelist()) == ["lib/helpers.py", "pipeline.py"]
+    assert timeout == 120
+
+
+def test_package_pipeline_reports_syntax_errors(tmp_path: Path):
+    (tmp_path / "pipeline.py").write_text("def broken(:\n")
+
+    with pytest.raises(InvalidInputError, match="line 1"):
+        package_pipeline(tmp_path)
+
+
+@pytest.mark.workspace
 def test_deploy_and_run(client: Client, tmp_path: Path):
     source = tmp_path / "pipeline"
     source.mkdir()
@@ -52,9 +96,9 @@ def test_deploy_and_run(client: Client, tmp_path: Path):
         while not run.finished and time.monotonic() < deadline:
             time.sleep(5)
             run = client.runs.get(run.id)
-        assert run.status == "success", client.runs.details(run.id).logs
+        assert run.status == "success", run.logs
 
-        messages = [message.message for message in client.runs.details(run.id).messages]
+        messages = [message.message for message in run.messages]
         assert "hi from second" in messages
         succeeded = client.pipelines.list(last_run_status="success")
         assert first.pipeline in {pipeline.code for pipeline in succeeded}
@@ -68,6 +112,7 @@ def test_deploy_and_run(client: Client, tmp_path: Path):
         client.pipelines.get(first.pipeline)
 
 
+@pytest.mark.workspace
 def test_unknown_parameter_is_refused(client: Client):
     version = client.pipelines.version(DEMO_PIPELINE)
 
@@ -75,18 +120,7 @@ def test_unknown_parameter_is_refused(client: Client):
         client.runs.start(version, {"no_such_parameter": 1})
 
 
-SCHEDULED_CODE = """
-from openhexa.sdk import parameter, pipeline
-
-
-@pipeline(name="companion schedule test")
-@parameter("country", type=str, required=True)
-@parameter("year", type=int, default=2025)
-def companion_schedule_test(country, year):
-    pass
-"""
-
-
+@pytest.mark.workspace
 def test_update_pipeline_and_its_defaults(client: Client, tmp_path: Path):
     (tmp_path / "pipeline.py").write_text(SCHEDULED_CODE)
     name = f"companion test {uuid.uuid4().hex[:8]}"

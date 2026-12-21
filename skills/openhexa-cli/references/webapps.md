@@ -12,7 +12,7 @@ single-page apps: use hash routing.
 - The app calls `fetch("/graphql/", {method: "POST", ...})` on its own origin. OpenHEXA
   answers as the person viewing the app, limited to the app's scopes. Never put a token
   or an `Authorization` header in the app.
-- Scopes are set with `--scope` on `hexa webapps create` or `update`. Grant only what the
+- Scopes are set with `--scope` on `hexa webapps create` (or in OpenHEXA's UI). Grant only what the
   app needs; `*_write` and `pipelines_run` let it change data, so ask first. A query
   selecting any field outside the scopes is refused with a 403 that names the field.
 - Public apps reach only what is public: the files in `public/` (below) and public saved
@@ -104,6 +104,5 @@ deployed, so local preview is where an agent can inspect the rendered app.
 Build first (`npm run build`) and pass only the build output directory (such as `dist/`)
 to `hexa webapps create` or `hexa webapps publish`, without source maps or data viewers
 shouldn't get. Both commands upload the whole directory except hidden files, `node_modules`
-and `__pycache__`, and the new version is live at once (`hexa webapps update --version`
-rolls back to an earlier one). Report what was verified locally separately from the
+and `__pycache__`, and the new version is live at once. Report what was verified locally separately from the
 deployed URL.

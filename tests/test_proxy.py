@@ -1,9 +1,11 @@
 """Tests for the ordered level model, GraphQL proxy allowlist, ownership checks and CLI sessions."""
 
+import ast
 import importlib
 import json
 import pkgutil
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import httpx2
@@ -117,6 +119,21 @@ def test_every_library_graphql_operation_is_covered_by_proxy_rules():
                         missing.append(
                             f"{modinfo.name}.{attr}:{defn.operation.value}:{sel.name.value}"
                         )
+        # Also scan `transport.mutate("<field>", ...)` call sites directly in the AST.
+        if module.__file__:
+            tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "mutate"
+                    and node.args
+                    and isinstance(node.args[0], ast.Constant)
+                    and isinstance(field := node.args[0].value, str)
+                    and field not in MUTATION_RULES
+                    and field not in BLOCKED_LIBRARY_FIELDS
+                ):
+                    missing.append(f"{modinfo.name}:mutation:{field}")
     assert missing == [], f"Library GraphQL operations missing from server/proxy.py: {missing}"
 
 

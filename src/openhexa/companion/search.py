@@ -11,10 +11,13 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal, get_args
 
-from openhexa.companion._transport import Transport
-from openhexa.companion._util import format_options
-from openhexa.companion.errors import APIError, InvalidInputError
-from openhexa.companion.workspace import workspace_not_found
+from openhexa.companion.transport import (
+    APIError,
+    InvalidInputError,
+    Transport,
+    format_options,
+    workspace_not_found,
+)
 
 type ItemType = Literal["dataset", "pipeline", "webapp", "query", "table"]
 

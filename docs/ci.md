@@ -114,7 +114,7 @@ A webapp deploys the same way, with `hexa webapps publish`. Differences from pip
 
 - **Create the webapp once, by hand**, as for a pipeline: `hexa webapps create "District
   dashboard" dist/` prints the slug to use in the workflow. Its scopes and visibility are
-  set then, or with `hexa webapps update`; `publish` never changes them.
+  set then (or in OpenHEXA's UI); `publish` never changes them.
 - **The new version is live at once**, and it replaces the files of the previous one, so
   publish only the build output.
 - **There is no `--link`.** A version only has a message, so the message holds the commit

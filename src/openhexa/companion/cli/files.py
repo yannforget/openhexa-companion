@@ -5,25 +5,25 @@ from pathlib import Path, PurePosixPath
 import click
 
 from openhexa.companion import Client, NotFoundError, WorkspaceFile
-from openhexa.companion.cli._context import LazyClient, pass_client
-from openhexa.companion.cli._local import (
+from openhexa.companion.cli.common import (
+    LazyClient,
     check_targets,
-    local_path,
-    save_stream,
-    upload_pairs,
-)
-from openhexa.companion.cli._output import (
+    confirm,
     cut,
     format_size,
     format_time,
     json_option,
     limit_option,
+    local_path,
     nest,
+    pass_client,
     print_bytes,
     print_json,
     print_table,
+    save_stream,
+    upload_pairs,
+    yes_option,
 )
-from openhexa.companion.cli._prompt import confirm, yes_option
 
 
 @click.group()

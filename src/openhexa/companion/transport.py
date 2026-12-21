@@ -1,19 +1,13 @@
-"""HTTP access to the OpenHEXA GraphQL API and to the storage behind signed URLs."""
+"""Exceptions, GraphQL/storage transport and small helpers shared across the library."""
 
-from collections.abc import Callable, Generator, Iterator, Mapping
+import mimetypes
+import uuid
+from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 import httpx2
-
-from openhexa.companion.errors import (
-    APIError,
-    AuthenticationError,
-    InvalidInputError,
-    NotFoundError,
-    PermissionDeniedError,
-)
 
 # Bytes per chunk when streaming downloads.
 CHUNK_SIZE = 1024 * 1024
@@ -21,6 +15,58 @@ CHUNK_SIZE = 1024 * 1024
 PAGE_SIZE = 100
 # Error code of a request larger than the OpenHEXA instance accepts (HTTP 413).
 REQUEST_TOO_LARGE = "REQUEST_TOO_LARGE"
+# Number of valid options listed in error messages.
+MAX_OPTIONS = 20
+# Content types missing from Python's built-in `mimetypes` table.
+EXTRA_CONTENT_TYPES = {
+    ".geojson": "application/geo+json",
+    ".gpkg": "application/geopackage+sqlite3",
+    ".parquet": "application/vnd.apache.parquet",
+    ".zst": "application/zstd",
+}
+# Content types of compressed files, by the encoding `mimetypes` reports for them.
+COMPRESSED_CONTENT_TYPES = {
+    "bzip2": "application/x-bzip2",
+    "compress": "application/x-compress",
+    "gzip": "application/gzip",
+    "xz": "application/x-xz",
+}
+# Built-in MIME table ignoring system files so every machine guesses the same type.
+MIME_TYPES = mimetypes.MimeTypes()
+for _suffix, _content_type in EXTRA_CONTENT_TYPES.items():
+    MIME_TYPES.add_type(_content_type, _suffix)
+
+
+class OpenHexaError(Exception):
+    """Base class for errors raised when working with OpenHEXA.
+
+    Attributes:
+        codes: Error codes returned by an OpenHEXA mutation, if any.
+    """
+
+    def __init__(self, message: str, codes: Sequence[str] = ()) -> None:
+        super().__init__(message)
+        self.codes = tuple(codes)
+
+
+class InvalidInputError(OpenHexaError, ValueError):
+    """An argument is invalid, so no request was sent or the operation cannot proceed."""
+
+
+class AuthenticationError(OpenHexaError):
+    """OpenHEXA rejected the token."""
+
+
+class NotFoundError(OpenHexaError):
+    """A resource does not exist, or the token cannot see it."""
+
+
+class PermissionDeniedError(OpenHexaError):
+    """The token may see a resource but not perform the operation."""
+
+
+class APIError(OpenHexaError):
+    """OpenHEXA or its storage failed or answered unexpectedly."""
 
 
 class ByteStream:
@@ -75,8 +121,8 @@ class Transport:
 
         Raises:
             AuthenticationError: OpenHEXA rejected the token.
-            APIError: The request failed, or OpenHEXA returned GraphQL errors. A request
-                larger than the instance accepts has the code `REQUEST_TOO_LARGE`.
+            PermissionDeniedError: OpenHEXA or the proxy denied the operation.
+            APIError: The request failed, or OpenHEXA returned GraphQL errors.
         """
         try:
             response = self._api.post(
@@ -125,34 +171,36 @@ class Transport:
     def mutate(
         self,
         field: str,
-        query: str,
-        variables: Mapping[str, Any],
+        input_data: Mapping[str, Any],
+        selection: str = "",
         *,
         action: str,
         reasons: Mapping[str, str] | None = None,
     ) -> dict[str, Any]:
-        """Send a mutation and return its result, raising if OpenHEXA reports failure.
+        """Build and send an OpenHEXA mutation `field(input: $input)` and return its payload.
 
-        OpenHEXA reports mutation failures as error codes in the result rather than as
-        GraphQL errors. The raised exception keeps those codes. A request too large for
-        the instance is reported like a mutation failure with code `REQUEST_TOO_LARGE`,
-        so `reasons` can explain it.
-
-        Args:
-            field: Name of the mutation field holding the result.
-            query: The GraphQL mutation.
-            variables: Variables of the mutation.
-            action: What the mutation does, completing "Could not ...".
-            reasons: Explanations of error codes, used in the message instead of the code.
+        Every OpenHEXA mutation takes `<PascalField>Input!` and returns `success`, `errors`,
+        and optional extra fields given in `selection`. A 413 response is reported as
+        `REQUEST_TOO_LARGE` so `reasons` can explain it.
 
         Raises:
             NotFoundError: An error code ends with `NOT_FOUND`.
             PermissionDeniedError: The error codes include `PERMISSION_DENIED`.
             APIError: Any other error code.
         """
+        pascal = field[0].upper() + field[1:]
+        extra = f"\n    {selection.strip()}" if selection.strip() else ""
+        query = (
+            f"mutation {pascal}($input: {pascal}Input!) {{\n"
+            f"  {field}(input: $input) {{\n"
+            f"    success\n"
+            f"    errors{extra}\n"
+            f"  }}\n"
+            f"}}"
+        )
         result: dict[str, Any]
         try:
-            result = self.query(query, variables)[field]
+            result = self.query(query, {"input": dict(input_data)})[field]
         except APIError as err:
             if err.codes != (REQUEST_TOO_LARGE,):
                 raise
@@ -174,13 +222,7 @@ class Transport:
     def paginate(
         fetch_page: Callable[[int, int], Mapping[str, Any]], limit: int | None = None
     ) -> Iterator[dict[str, Any]]:
-        """Yield the items of every page, or the first `limit` items.
-
-        Args:
-            fetch_page: Returns the page object (`items` and `totalPages`) for a page
-                number and page size.
-            limit: Maximum number of items to yield.
-        """
+        """Yield the items of every page, or the first `limit` items."""
         per_page = PAGE_SIZE if limit is None else min(PAGE_SIZE, limit)
         remaining = limit
         page = 1
@@ -201,12 +243,6 @@ class Transport:
         """Stream a signed storage URL, or the byte range starting at `offset`.
 
         Errors never include the URL, which grants access to the file.
-
-        Args:
-            url: The signed URL.
-            what: Describes the file in error messages.
-            offset: Index of the first byte to read.
-            length: Number of bytes to read, or `None` to read to the end.
 
         Raises:
             InvalidInputError: `offset` is negative or `length` is not positive.
@@ -255,3 +291,63 @@ class Transport:
         return AuthenticationError(
             f"OpenHEXA at {self.host} rejected the token: it may be invalid, expired or revoked"
         )
+
+
+def workspace_not_found(transport: Transport, slug: str) -> NotFoundError:
+    return NotFoundError(
+        f"Workspace '{slug}' not found on {transport.host}: it does not exist or the "
+        "token does not give access to it"
+    )
+
+
+def check_uuid(value: str, what: str) -> None:
+    """Raise `InvalidInputError` unless `value` is a UUID, which OpenHEXA requires for IDs."""
+    try:
+        uuid.UUID(value)
+    except ValueError:
+        raise InvalidInputError(f"Invalid {what} '{value}': expected a UUID") from None
+
+
+def format_options(items: Iterable[str]) -> str:
+    """Quote and join valid options for an error message, truncating long lists."""
+    names = list(items)
+    if not names:
+        return "none"
+    shown = ", ".join(f"'{name}'" for name in names[:MAX_OPTIONS])
+    if len(names) > MAX_OPTIONS:
+        shown += f" and {len(names) - MAX_OPTIONS} more"
+    return shown
+
+
+def guess_content_type(path: str) -> str:
+    """Guess the media type of a file from the extension of its `path`.
+
+    Compressed files, such as `cases.csv.gz`, get the type of their compression, since
+    their content is not readable as the inner type.
+    """
+    content_type, encoding = MIME_TYPES.guess_file_type(path)
+    if encoding is not None:
+        return COMPRESSED_CONTENT_TYPES.get(encoding, "application/octet-stream")
+    return content_type or "application/octet-stream"
+
+
+def walk_files(
+    root: Path,
+    *,
+    exclude: Collection[str] = (),
+    exclude_top: Collection[str] = (),
+) -> list[Path]:
+    """List sorted non-hidden files under `root`, skipping `exclude` and top-level `exclude_top`."""
+    excluded = set(exclude)
+    excluded_top = set(exclude_top)
+    result: list[Path] = []
+    for path in sorted(root.rglob("*")):
+        if not path.is_file():
+            continue
+        parts = path.relative_to(root).parts
+        if len(parts) > 1 and parts[0] in excluded_top:
+            continue
+        if any(part.startswith(".") or part in excluded for part in parts):
+            continue
+        result.append(path)
+    return result

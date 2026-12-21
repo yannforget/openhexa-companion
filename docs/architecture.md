@@ -32,41 +32,47 @@ the `server` extra, so installing the CLI doesn't pull them in.
 
 ## Library
 
-`Client` is the entry point, with an attribute per area: `datasets`, `files`,
-`database`, `saved_queries`, `connections`, `pipelines`, `runs` and `webapps`. It takes
-credentials explicitly, never reads configuration, and raises the exceptions in
-`errors.py`.
+`Client` (`client.py`) is the entry point, with an attribute per area: `datasets`,
+`files`, `database`, `saved_queries`, `connections`, `pipelines`, `runs` and `webapps`.
+It takes credentials explicitly, never reads configuration, and shares HTTP/GraphQL
+transport, pagination, file transfers and exceptions in `transport.py`.
 
 ## CLI
 
-One module per command group. Configuration is read from the environment and `.env`.
+Flat modules in `src/openhexa/companion/cli/`, with shared config, output formatting,
+parameter parsing and error handling in `cli/common.py`. Configuration is read from the
+environment and `.env`.
 
 `hexa local run` starts the pipeline image with a small stand-in for the OpenHEXA API,
 which serves the local copies and forwards everything else to the workspace. The
-pipeline runs unchanged, with the image's own SDK. The code is in `cli/local/` and
-`cli/_runtime/`. `cli/_runtime/` is intentionally standalone (stdlib + `graphql-core`) so
-it can be copied directly into pipeline containers without installing `openhexa.companion`.
+pipeline runs unchanged, with the image's own SDK. The host-side commands live in
+`cli/local.py`, and the container entrypoint + stand-in server live in `cli/runtime.py`.
+`cli/runtime.py` is intentionally standalone (stdlib + `graphql-core`) so it can be
+mounted directly into pipeline containers without installing `openhexa.companion`.
 
 ## Server
 
 An ASGI application built on the official MCP Python SDK and Starlette. `server/app.py`
-wires five focused subsystems:
+wires the server from flat modules:
 
-- **`server/policy.py`**: canonical `Capability` enum and permission presets (`read_only`,
-  `builder`, `full`) enforced identically by MCP tools and the GraphQL proxy.
-- **`server/store/`**: SQLite repositories (`oauth.py`, `grants.py`, `cli_sessions.py`,
-  `schema.py` with `PRAGMA user_version` migrations). OpenHEXA tokens are Fernet-encrypted;
-  all issued tokens are stored only as SHA-256 hashes.
+- **`server/config.py`**: runtime `Config` and ordered access `Level`s
+  (`read_only < builder < full`).
+- **`server/store.py`**: SQLite schema (`PRAGMA user_version` migrations) and store for
+  OAuth clients/codes/tokens, workspace grants and short-lived CLI sessions. OpenHEXA
+  tokens are Fernet-encrypted; all issued tokens are stored only as SHA-256 hashes.
 - **`server/oauth.py`**: OAuth authorization server for AI clients.
-- **`server/tools/`**: `/mcp` tools, including `openhexa_create_cli_session` (`READ_ONLY`)
-  and `openhexa_request_cli_write_session` (write-annotated for harness approval).
-- **`server/proxy/`**: `POST /graphql/` proxy for short-lived CLI sessions. Parses every
-  request with `graphql-core`, enforces structural invariants in `proxy/inspector.py`
-  (blocking graph escapes and secrets, rejecting aliases on scrubbed fields), checks the
-  declarative allowlist in `proxy/rules.py`, verifies workspace ownership on ID-based
-  lookups/mutations (`proxy/ownership.py`), unconditionally wipes `config` and
-  `configuration` from responses, and enforces body-size and upload-concurrency guardrails.
-- **`server/api/`**: JSON endpoints (`/api/connect`, `/api/account/*`) and static SPA
+- **`server/tools/`**: strictly read-only `/mcp` tools (`workspace.py`, `data.py`,
+  `pipelines.py`), plus `openhexa_create_cli_session` (`read_only`) and
+  `openhexa_request_cli_write_session` (`builder` or `full`, write-annotated for harness
+  approval).
+- **`server/proxy.py`** and **`server/proxy_ownership.py`**: `POST /graphql/` proxy for
+  short-lived CLI sessions. Parses every request with `graphql-core`, enforces
+  structural invariants (blocking graph escapes and secrets, rejecting aliases on
+  scrubbed fields), checks declarative `QUERY_RULES` and `MUTATION_RULES` against the
+  effective `Level`, verifies workspace ownership on ID-based lookups/mutations,
+  unconditionally wipes `config` and `configuration` from responses, and enforces
+  body-size and upload-concurrency guardrails.
+- **`server/api.py`**: JSON endpoints (`/api/connect`, `/api/account/*`) and static SPA
   serving for `frontend/dist`.
 
 ## Skills

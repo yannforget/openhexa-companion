@@ -4,19 +4,14 @@ from pathlib import Path
 
 import click
 
-from openhexa.companion.cli._context import LazyClient
-from openhexa.companion.cli._errors import Group
-from openhexa.companion.cli.connections import connections
-from openhexa.companion.cli.database import database
+from openhexa.companion.cli.common import Group, LazyClient
+from openhexa.companion.cli.database import database, queries
 from openhexa.companion.cli.datasets import datasets
 from openhexa.companion.cli.files import files
 from openhexa.companion.cli.local import local
-from openhexa.companion.cli.pipelines import pipelines
-from openhexa.companion.cli.queries import queries
-from openhexa.companion.cli.runs import runs
-from openhexa.companion.cli.search import search
+from openhexa.companion.cli.pipelines import pipelines, runs
 from openhexa.companion.cli.webapps import webapps
-from openhexa.companion.cli.workspace import workspace
+from openhexa.companion.cli.workspace import connections, search, workspace
 
 
 @click.group(cls=Group)
@@ -42,14 +37,17 @@ def main(ctx: click.Context, env_file: Path) -> None:
     ctx.call_on_close(ctx.obj.close)
 
 
-main.add_command(connections)
-main.add_command(database)
-main.add_command(datasets)
-main.add_command(files)
-main.add_command(local)
-main.add_command(pipelines)
-main.add_command(queries)
-main.add_command(runs)
-main.add_command(search)
-main.add_command(webapps)
-main.add_command(workspace)
+for _cmd in (
+    connections,
+    database,
+    datasets,
+    files,
+    local,
+    pipelines,
+    queries,
+    runs,
+    search,
+    webapps,
+    workspace,
+):
+    main.add_command(_cmd)

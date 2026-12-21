@@ -1,19 +1,20 @@
-"""The PostgreSQL database of a workspace."""
+"""The PostgreSQL database and saved Data Studio queries of a workspace."""
 
 import builtins
 from collections import Counter
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
-from openhexa.companion._transport import Transport
-from openhexa.companion._util import format_options
-from openhexa.companion.errors import (
+from openhexa.companion.transport import (
     APIError,
     InvalidInputError,
     NotFoundError,
     PermissionDeniedError,
+    Transport,
+    format_options,
+    workspace_not_found,
 )
-from openhexa.companion.workspace import workspace_not_found
 
 CREDENTIALS_FIELDS = """
   host
@@ -76,9 +77,43 @@ query ExecuteSQL($workspace: String!, $sql: String!, $maxRows: Int!) {
 }
 """
 
-# Seconds OpenHEXA lets a query run before cancelling it.
+SAVED_QUERY_SUMMARY_FIELDS = """
+  slug
+  name
+  description
+  visibility
+  updatedAt
+  createdBy { displayName }
+"""
+
+SAVED_QUERY_FIELDS = f"""
+  {SAVED_QUERY_SUMMARY_FIELDS}
+  content
+"""
+
+SAVED_QUERIES_LIST_QUERY = f"""
+query SavedQueries($workspace: String!, $search: String, $page: Int!, $perPage: Int!) {{
+  workspace(slug: $workspace) {{
+    savedQueries(search: $search, page: $page, perPage: $perPage) {{
+      totalPages
+      items {{ {SAVED_QUERY_SUMMARY_FIELDS} }}
+    }}
+  }}
+}}
+"""
+
+SAVED_QUERY_GET_QUERY = f"""
+query SavedQuery($slug: String!) {{
+  savedQueryBySlug(slug: $slug) {{
+    {SAVED_QUERY_FIELDS}
+    workspace {{ slug }}
+  }}
+}}
+"""
+
+# Seconds OpenHEXA lets a SQL query run before cancelling it.
 QUERY_TIMEOUT = 10
-# Explanations of the error codes of a failed query.
+# Explanations of the error codes of a failed SQL query.
 QUERY_ERRORS = {
     "QUERY_ERROR": "the query is invalid or not allowed",
     "QUERY_TIMEOUT": f"the query ran for more than {QUERY_TIMEOUT} seconds and was cancelled; "
@@ -89,18 +124,7 @@ QUERY_ERRORS = {
 
 @dataclass(frozen=True)
 class DatabaseCredentials:
-    """Credentials to connect to the workspace database.
-
-    All fields are secret: never show or log them outside the person's own machine.
-
-    Attributes:
-        host: Host name of the server.
-        port: Port of the server.
-        database: Name of the database.
-        username: Name of the user.
-        password: Password of the user.
-        url: All of the above as a `postgresql://` URL.
-    """
+    """Credentials to connect to the workspace database (all fields are secret)."""
 
     host: str
     port: int
@@ -112,12 +136,7 @@ class DatabaseCredentials:
 
 @dataclass(frozen=True)
 class TableColumn:
-    """A column of a database table.
-
-    Attributes:
-        name: Name of the column.
-        type: PostgreSQL data type, such as `integer` or `text`.
-    """
+    """A column of a database table."""
 
     name: str
     type: str
@@ -125,13 +144,7 @@ class TableColumn:
 
 @dataclass(frozen=True)
 class DatabaseTable:
-    """A table of the workspace database.
-
-    Attributes:
-        name: Name of the table.
-        rows: Number of rows, if known.
-        columns: Columns of the table, or `None` when not fetched, as in listings.
-    """
+    """A table of the workspace database."""
 
     name: str
     rows: int | None
@@ -140,20 +153,31 @@ class DatabaseTable:
 
 @dataclass(frozen=True)
 class QueryResult:
-    """The result of a SQL query.
-
-    Attributes:
-        columns: Names of the columns.
-        rows: Rows, each a list of values in the order of `columns`. Values are JSON:
-            timestamps are ISO strings and numerics strings, to keep their precision.
-        truncated: Whether the query returned more rows than `rows` holds.
-        duration_ms: Time the query took in the database, in milliseconds.
-    """
+    """The result of a SQL query."""
 
     columns: builtins.list[str]
     rows: builtins.list[builtins.list[Any]]
     truncated: bool
     duration_ms: int | None
+
+
+@dataclass(frozen=True)
+class SavedQuerySummary:
+    """A saved query in the workspace's Data Studio, without its SQL."""
+
+    slug: str
+    name: str
+    description: str
+    shared: bool
+    author: str | None
+    updated_at: datetime
+
+
+@dataclass(frozen=True)
+class SavedQuery(SavedQuerySummary):
+    """A saved query in the workspace's Data Studio, with its SQL."""
+
+    sql: str
 
 
 class Database:
@@ -164,11 +188,7 @@ class Database:
         self._workspace = workspace
 
     def tables(self, *, limit: int | None = None) -> builtins.list[DatabaseTable]:
-        """List the tables of the workspace database.
-
-        Args:
-            limit: Maximum number of tables, or `None` for all of them.
-        """
+        """List the tables of the workspace database."""
 
         def fetch_page(page: int, per_page: int) -> dict[str, Any]:
             variables = {"workspace": self._workspace, "page": page, "perPage": per_page}
@@ -185,8 +205,7 @@ class Database:
         Raises:
             NotFoundError: The database has no table `name`.
         """
-        variables = {"workspace": self._workspace, "name": name}
-        data = self._database(TABLE_QUERY, variables)["table"]
+        data = self._database(TABLE_QUERY, {"workspace": self._workspace, "name": name})["table"]
         if data is None:
             names = (table.name for table in self.tables())
             raise NotFoundError(
@@ -202,17 +221,8 @@ class Database:
     def query(self, sql: str, *, max_rows: int = 50) -> QueryResult:
         """Run a read-only SQL query on the workspace database through OpenHEXA.
 
-        OpenHEXA runs one PostgreSQL statement with a read-only role, cancels it after
-        10 seconds and records it in its audit log under the token's user. Any workspace
-        member may query, unlike `credentials`.
-
-        Args:
-            sql: A single SQL statement.
-            max_rows: Maximum number of rows to return. OpenHEXA also caps it.
-
         Raises:
-            InvalidInputError: `max_rows` is below 1, the query is invalid, timed out or
-                has several statements, or the result has duplicate column names.
+            InvalidInputError: `max_rows` is below 1, the query failed, or column names duplicate.
             PermissionDeniedError: The token may not query the database.
         """
         if max_rows < 1:
@@ -249,14 +259,8 @@ class Database:
     def credentials(self, *, read_only: bool = False) -> DatabaseCredentials:
         """Get credentials to connect to the workspace database.
 
-        Interfaces that act for a remote client must not return them.
-
-        Args:
-            read_only: Get the credentials of a user that may only read.
-
         Raises:
-            PermissionDeniedError: The token may not see the credentials, which only
-                workspace editors and admins, and organization admins and owners, can.
+            PermissionDeniedError: The token may not read database credentials.
         """
         data = self._database(CREDENTIALS_QUERY, {"workspace": self._workspace})
         credentials = data["readOnlyCredentials" if read_only else "credentials"]
@@ -280,3 +284,94 @@ class Database:
         if data is None:
             raise workspace_not_found(self._transport, self._workspace)
         return data["database"]
+
+
+class SavedQueries:
+    """Reads and creates SQL queries saved in the workspace's Data Studio."""
+
+    def __init__(self, transport: Transport, workspace: str) -> None:
+        self._transport = transport
+        self._workspace = workspace
+
+    def list(
+        self, search: str | None = None, *, limit: int | None = None
+    ) -> builtins.list[SavedQuerySummary]:
+        """List saved queries visible to the token's user, most recently updated first."""
+
+        def fetch_page(page: int, per_page: int) -> dict[str, Any]:
+            variables = {
+                "workspace": self._workspace,
+                "search": search,
+                "page": page,
+                "perPage": per_page,
+            }
+            data = self._transport.query(SAVED_QUERIES_LIST_QUERY, variables)["workspace"]
+            if data is None:
+                raise workspace_not_found(self._transport, self._workspace)
+            return data["savedQueries"]
+
+        return [_saved_query_summary(item) for item in self._transport.paginate(fetch_page, limit)]
+
+    def get(self, slug: str) -> SavedQuery:
+        """Get the saved query `slug`, with its SQL.
+
+        Raises:
+            NotFoundError: The workspace has no visible saved query `slug`.
+        """
+        data = self._transport.query(SAVED_QUERY_GET_QUERY, {"slug": slug})["savedQueryBySlug"]
+        # Slugs are unique across workspaces, so the lookup is not scoped to this one.
+        if data is None or data["workspace"]["slug"] != self._workspace:
+            slugs = (item.slug for item in self.list())
+            raise NotFoundError(
+                f"Saved query '{slug}' not found in workspace '{self._workspace}'. "
+                f"Saved queries: {format_options(slugs)}"
+            )
+        return _saved_query(data)
+
+    def create(
+        self, name: str, sql: str, *, description: str | None = None, shared: bool = False
+    ) -> SavedQuery:
+        """Save a SQL query in the workspace. OpenHEXA does not validate the SQL.
+
+        Raises:
+            PermissionDeniedError: The token may not create saved queries.
+            APIError: OpenHEXA could not record the query's history; retrying is safe.
+        """
+        result = self._transport.mutate(
+            "createSavedQuery",
+            {
+                "workspaceSlug": self._workspace,
+                "name": name,
+                "content": sql,
+                "description": description,
+                "visibility": "WORKSPACE" if shared else "PRIVATE",
+            },
+            f"savedQuery {{ {SAVED_QUERY_FIELDS} }}",
+            action=f"save query '{name}' in workspace '{self._workspace}'",
+            reasons={
+                "PERMISSION_DENIED": "the token may not create saved queries",
+                "WORKSPACE_NOT_FOUND": "the workspace does not exist or the token cannot access it",
+                "VERSIONING_UNAVAILABLE": "OpenHEXA could not record the query's history; "
+                "retrying is safe",
+            },
+        )
+        return _saved_query(result["savedQuery"])
+
+
+def _saved_query_summary(data: dict[str, Any]) -> SavedQuerySummary:
+    return SavedQuerySummary(**_saved_query_fields(data))
+
+
+def _saved_query(data: dict[str, Any]) -> SavedQuery:
+    return SavedQuery(**_saved_query_fields(data), sql=data["content"])
+
+
+def _saved_query_fields(data: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "slug": data["slug"],
+        "name": data["name"],
+        "description": data["description"] or "",
+        "shared": data["visibility"] == "WORKSPACE",
+        "author": data["createdBy"]["displayName"] if data["createdBy"] else None,
+        "updated_at": datetime.fromisoformat(data["updatedAt"]),
+    }

@@ -1,27 +1,18 @@
 """Python library for working with OpenHEXA workspaces."""
 
-from openhexa.companion._transport import ByteStream
-from openhexa.companion.client import Client
-from openhexa.companion.connections import Connection, ConnectionField
+from openhexa.companion.client import Client, Connection, ConnectionField, User, Workspace
 from openhexa.companion.database import (
     DatabaseCredentials,
     DatabaseTable,
     QueryResult,
+    SavedQuery,
+    SavedQuerySummary,
     TableColumn,
 )
 from openhexa.companion.datasets import Dataset, DatasetFile, DatasetVersion
-from openhexa.companion.errors import (
-    APIError,
-    AuthenticationError,
-    InvalidInputError,
-    NotFoundError,
-    OpenHexaError,
-    PermissionDeniedError,
-)
 from openhexa.companion.files import WorkspaceFile
 from openhexa.companion.pipelines import Pipeline, PipelineParameter, PipelineVersion, SourceFile
-from openhexa.companion.runs import Run, RunDatasetVersion, RunDetails, RunMessage, RunOutput
-from openhexa.companion.saved_queries import SavedQuery, SavedQuerySummary
+from openhexa.companion.runs import Run, RunDatasetVersion, RunMessage, RunOutput
 from openhexa.companion.search import (
     Catalog,
     CatalogItem,
@@ -30,9 +21,16 @@ from openhexa.companion.search import (
     SearchResult,
     search,
 )
-from openhexa.companion.user import User
+from openhexa.companion.transport import (
+    APIError,
+    AuthenticationError,
+    ByteStream,
+    InvalidInputError,
+    NotFoundError,
+    OpenHexaError,
+    PermissionDeniedError,
+)
 from openhexa.companion.webapps import Publication, Webapp, WebappFile, WebappVersion
-from openhexa.companion.workspace import Workspace
 
 __all__ = [
     "APIError",
@@ -60,7 +58,6 @@ __all__ = [
     "QueryResult",
     "Run",
     "RunDatasetVersion",
-    "RunDetails",
     "RunMessage",
     "RunOutput",
     "SavedQuery",

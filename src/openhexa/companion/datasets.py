@@ -8,10 +8,17 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from openhexa.companion._transport import ByteStream, Transport
-from openhexa.companion._util import check_uuid, format_options, guess_content_type
-from openhexa.companion.errors import InvalidInputError, NotFoundError, PermissionDeniedError
-from openhexa.companion.workspace import workspace_not_found
+from openhexa.companion.transport import (
+    ByteStream,
+    InvalidInputError,
+    NotFoundError,
+    PermissionDeniedError,
+    Transport,
+    check_uuid,
+    format_options,
+    guess_content_type,
+    workspace_not_found,
+)
 
 DATASET_FIELDS = """
   id
@@ -145,103 +152,6 @@ FILE_URLS_QUERY = _dataset_query(
     """,
     ", $version: ID!, $page: Int!, $perPage: Int!",
 )
-
-CREATE_MUTATION = f"""
-mutation CreateDataset($input: CreateDatasetInput!) {{
-  createDataset(input: $input) {{
-    success
-    errors
-    dataset {{ {DATASET_FIELDS} }}
-  }}
-}}
-"""
-
-CREATE_VERSION_MUTATION = f"""
-mutation CreateDatasetVersion($input: CreateDatasetVersionInput!) {{
-  createDatasetVersion(input: $input) {{
-    success
-    errors
-    version {{ {VERSION_FIELDS} }}
-  }}
-}}
-"""
-
-UPLOAD_URL_MUTATION = """
-mutation GenerateDatasetUploadUrl($input: GenerateDatasetUploadUrlInput!) {
-  generateDatasetUploadUrl(input: $input) {
-    success
-    errors
-    uploadUrl
-    headers
-  }
-}
-"""
-
-CREATE_FILE_MUTATION = f"""
-mutation CreateDatasetVersionFile($input: CreateDatasetVersionFileInput!) {{
-  createDatasetVersionFile(input: $input) {{
-    success
-    errors
-    file {{ {FILE_FIELDS} }}
-  }}
-}}
-"""
-
-UPDATE_MUTATION = f"""
-mutation UpdateDataset($input: UpdateDatasetInput!) {{
-  updateDataset(input: $input) {{
-    success
-    errors
-    dataset {{ {DATASET_FIELDS} }}
-  }}
-}}
-"""
-
-UPDATE_VERSION_MUTATION = f"""
-mutation UpdateDatasetVersion($input: UpdateDatasetVersionInput!) {{
-  updateDatasetVersion(input: $input) {{
-    success
-    errors
-    version {{ {VERSION_FIELDS} }}
-  }}
-}}
-"""
-
-DELETE_VERSION_MUTATION = """
-mutation DeleteDatasetVersion($input: DeleteDatasetVersionInput!) {
-  deleteDatasetVersion(input: $input) {
-    success
-    errors
-  }
-}
-"""
-
-SET_ATTRIBUTE_MUTATION = """
-mutation SetDatasetAttribute($input: SetMetadataAttributeInput!) {
-  setMetadataAttribute(input: $input) {
-    success
-    errors
-  }
-}
-"""
-
-DELETE_ATTRIBUTE_MUTATION = """
-mutation DeleteDatasetAttribute($input: DeleteMetadataAttributeInput!) {
-  deleteMetadataAttribute(input: $input) {
-    success
-    errors
-  }
-}
-"""
-
-DELETE_MUTATION = """
-mutation DeleteDataset($input: DeleteDatasetInput!) {
-  deleteDataset(input: $input) {
-    success
-    errors
-  }
-}
-"""
 
 # Explanations of the error codes returned when adding a file to a version.
 FILE_ERRORS = {
@@ -582,8 +492,8 @@ class Datasets:
         """
         result = self._transport.mutate(
             "createDataset",
-            CREATE_MUTATION,
-            {"input": {"workspaceSlug": self._workspace, "name": name, "description": description}},
+            {"workspaceSlug": self._workspace, "name": name, "description": description},
+            f"dataset {{ {DATASET_FIELDS} }}",
             action=f"create dataset '{name}' in workspace '{self._workspace}'",
             reasons={
                 "PERMISSION_DENIED": "the token may not create datasets",
@@ -608,8 +518,8 @@ class Datasets:
         found = self._find(GET_QUERY, dataset)
         result = self._transport.mutate(
             "createDatasetVersion",
-            CREATE_VERSION_MUTATION,
-            {"input": {"datasetId": found["id"], "name": name, "changelog": changelog}},
+            {"datasetId": found["id"], "name": name, "changelog": changelog},
+            f"version {{ {VERSION_FIELDS} }}",
             action=f"create version '{name}' of dataset '{dataset}' in workspace "
             f"'{self._workspace}'",
             reasons={
@@ -648,11 +558,11 @@ class Datasets:
         content_type = content_type or guess_content_type(path)
         dataset = self._reference(version.workspace, version.dataset)
         target = f"'{path}' to dataset '{dataset}' version '{version.name}'"
-        variables = {"input": {"versionId": version.id, "uri": path, "contentType": content_type}}
+        payload = {"versionId": version.id, "uri": path, "contentType": content_type}
         prepared = self._transport.mutate(
             "generateDatasetUploadUrl",
-            UPLOAD_URL_MUTATION,
-            variables,
+            payload,
+            "uploadUrl headers",
             action=f"upload {target}",
             reasons=FILE_ERRORS,
         )
@@ -664,8 +574,8 @@ class Datasets:
         )
         result = self._transport.mutate(
             "createDatasetVersionFile",
-            CREATE_FILE_MUTATION,
-            variables,
+            payload,
+            f"file {{ {FILE_FIELDS} }}",
             action=f"register {target} after uploading it",
             reasons=FILE_ERRORS,
         )
@@ -685,13 +595,11 @@ class Datasets:
         changes = {"name": name, "description": description}
         result = self._transport.mutate(
             "updateDataset",
-            UPDATE_MUTATION,
             {
-                "input": {
-                    "datasetId": self._find(GET_QUERY, dataset)["id"],
-                    **{key: value for key, value in changes.items() if value is not None},
-                }
+                "datasetId": self._find(GET_QUERY, dataset)["id"],
+                **{key: value for key, value in changes.items() if value is not None},
             },
+            f"dataset {{ {DATASET_FIELDS} }}",
             action=f"update dataset '{dataset}' in workspace '{self._workspace}'",
             reasons={"PERMISSION_DENIED": "the token may not update this dataset"},
         )
@@ -714,13 +622,11 @@ class Datasets:
         dataset = self._reference(version.workspace, version.dataset)
         result = self._transport.mutate(
             "updateDatasetVersion",
-            UPDATE_VERSION_MUTATION,
             {
-                "input": {
-                    "versionId": version.id,
-                    **{key: value for key, value in changes.items() if value is not None},
-                }
+                "versionId": version.id,
+                **{key: value for key, value in changes.items() if value is not None},
             },
+            f"version {{ {VERSION_FIELDS} }}",
             action=f"update version '{version.name}' of dataset '{dataset}' in workspace "
             f"'{self._workspace}'",
             reasons={"PERMISSION_DENIED": "the token may not update this dataset"},
@@ -743,8 +649,7 @@ class Datasets:
         dataset = self._reference(version.workspace, version.dataset)
         self._transport.mutate(
             "deleteDatasetVersion",
-            DELETE_VERSION_MUTATION,
-            {"input": {"versionId": version.id}},
+            {"versionId": version.id},
             action=f"delete version '{version.name}' of dataset '{dataset}' in workspace "
             f"'{self._workspace}'",
             reasons={"PERMISSION_DENIED": "the token may not delete versions of this dataset"},
@@ -753,25 +658,13 @@ class Datasets:
     def set_attribute(self, dataset: str, key: str, value: Any) -> Dataset:
         """Set the attribute `key` of a dataset to `value`, replacing any previous value.
 
-        Args:
-            dataset: Slug of the dataset, or `workspace/slug`.
-            key: Name of the attribute, such as `source`.
-            value: Any JSON value, such as text, a number or a list.
-
         Raises:
             NotFoundError: The workspace has no such dataset.
             PermissionDeniedError: The token may not update the dataset.
         """
         self._transport.mutate(
             "setMetadataAttribute",
-            SET_ATTRIBUTE_MUTATION,
-            {
-                "input": {
-                    "targetId": self._find(GET_QUERY, dataset)["targetId"],
-                    "key": key,
-                    "value": value,
-                }
-            },
+            {"targetId": self._find(GET_QUERY, dataset)["targetId"], "key": key, "value": value},
             action=f"set attribute '{key}' of dataset '{dataset}' in workspace '{self._workspace}'",
             reasons={"PERMISSION_DENIED": "the token may not update this dataset"},
         )
@@ -793,8 +686,7 @@ class Datasets:
             )
         self._transport.mutate(
             "deleteMetadataAttribute",
-            DELETE_ATTRIBUTE_MUTATION,
-            {"input": {"targetId": found["targetId"], "key": key}},
+            {"targetId": found["targetId"], "key": key},
             action=f"delete attribute '{key}' of dataset '{dataset}' in workspace "
             f"'{self._workspace}'",
             reasons={"PERMISSION_DENIED": "the token may not update this dataset"},
@@ -811,8 +703,7 @@ class Datasets:
         dataset_id = self._find(GET_QUERY, dataset)["id"]
         self._transport.mutate(
             "deleteDataset",
-            DELETE_MUTATION,
-            {"input": {"id": dataset_id}},
+            {"id": dataset_id},
             action=f"delete dataset '{dataset}' in workspace '{self._workspace}'",
             reasons={"PERMISSION_DENIED": "the token may not delete this dataset"},
         )
