@@ -297,8 +297,7 @@ writes are blocked unless --allow-remote-writes is given.
 - `--params-file FILE`: JSON file with parameter values by code; --param values take precedence.
 - `--image TEXT`: Image to run the pipeline in, instead of the workspace's.
 - `--engine COMMAND`: Container engine command, such as docker, podman or "distrobox-host-exec podman". Defaults to HEXA_CONTAINER_ENGINE, then the first of docker and podman that answers.
-- `--ignore-local-datasets`: Read every dataset from the workspace, even those with a local copy.
-- `--ignore-local-connections`: Read every connection from the workspace, even those with a local file.
+- `--ignore-local [datasets|connections|all]`: Read datasets, connections, or all from the workspace even when a local copy exists. Repeat for several.
 - `--allow-remote-writes`: Let the pipeline change the workspace, such as creating dataset versions.
 - `--dry-run`: Run the checks and print the engine command, then stop.
 

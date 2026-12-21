@@ -72,8 +72,8 @@ removes copies.
 | Datasets | Read locally; new versions are written locally | Read from the workspace |
 | Connections | Read locally | Read from the workspace |
 
-`--ignore-local-datasets` and `--ignore-local-connections` read from the workspace even
-when a copy exists.
+`--ignore-local datasets`, `--ignore-local connections`, or `--ignore-local all` read
+from the workspace even when a local copy exists.
 
 Changes to the workspace, such as creating a dataset or a version of a remote dataset,
 are refused unless you pass `--allow-remote-writes`. To publish a version the pipeline

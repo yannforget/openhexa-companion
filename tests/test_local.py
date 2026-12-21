@@ -206,7 +206,7 @@ def test_dry_run_flags_and_errors(run_project: Path):
     assert pull_msg.exit_code == 0
     assert "a run would pull it" in pull_msg.stderr
 
-    ignored = _invoke("local", "run", "pipe", "--dry-run", "--ignore-local-datasets")
+    ignored = _invoke("local", "run", "pipe", "--dry-run", "--ignore-local", "datasets")
     assert "/hexa/workspace/datasets" not in ignored.stdout
 
     folder = run_project / ".hexa/workspace/connections"
@@ -215,6 +215,11 @@ def test_dry_run_flags_and_errors(run_project: Path):
     bad_conn = _invoke("local", "run", "pipe", "--dry-run")
     assert bad_conn.exit_code == 1
     assert "has no value for password" in bad_conn.output
+
+    ignored_all = _invoke("local", "run", "pipe", "--dry-run", "--ignore-local", "all")
+    assert ignored_all.exit_code == 0
+    assert "/hexa/workspace/datasets" not in ignored_all.stdout
+    assert "/hexa/workspace/connections" not in ignored_all.stdout
 
 
 class _UpstreamServer(ThreadingHTTPServer):

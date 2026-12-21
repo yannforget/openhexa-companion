@@ -237,14 +237,11 @@ def clean(item: str | None, yes: bool, as_json: bool) -> None:
     "that answers.",
 )
 @click.option(
-    "--ignore-local-datasets",
-    is_flag=True,
-    help="Read every dataset from the workspace, even those with a local copy.",
-)
-@click.option(
-    "--ignore-local-connections",
-    is_flag=True,
-    help="Read every connection from the workspace, even those with a local file.",
+    "--ignore-local",
+    type=click.Choice(["datasets", "connections", "all"]),
+    multiple=True,
+    help="Read datasets, connections, or all from the workspace even when a local copy exists. "
+    "Repeat for several.",
 )
 @click.option(
     "--allow-remote-writes",
@@ -264,8 +261,7 @@ def run(
     params_file: Path | None,
     image: str | None,
     engine_choice: str | None,
-    ignore_local_datasets: bool,
-    ignore_local_connections: bool,
+    ignore_local: tuple[str, ...],
     allow_remote_writes: bool,
     dry_run: bool,
     as_json: bool,
@@ -296,11 +292,16 @@ def run(
     except subprocess.CalledProcessError:
         present = False
 
+    ignored = set(ignore_local)
     datasets_path = LOCAL_WORKSPACE / "datasets"
-    datasets = None if ignore_local_datasets or not datasets_path.is_dir() else datasets_path
+    datasets = (
+        None if {"datasets", "all"} & ignored or not datasets_path.is_dir() else datasets_path
+    )
     connections_path = LOCAL_WORKSPACE / "connections"
     connections = (
-        None if ignore_local_connections or not connections_path.is_dir() else connections_path
+        None
+        if {"connections", "all"} & ignored or not connections_path.is_dir()
+        else connections_path
     )
     if connections:
         _check_connections(connections)
