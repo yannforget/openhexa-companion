@@ -1,4 +1,4 @@
-"""Tools reading pipelines, their runs and run logs."""
+"""Read-only MCP tools for pipelines, runs, run logs, source code and webapps."""
 
 from dataclasses import replace
 from datetime import datetime
@@ -6,40 +6,46 @@ from typing import Annotated, Any
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from pydantic import BaseModel, Field, JsonValue
+from pydantic import BaseModel, Field
 
-from openhexa.companion import Client, Pipeline, PipelineVersion, Run, RunDetails, SourceFile
+from openhexa.companion import (
+    Client,
+    Pipeline,
+    PipelineVersion,
+    Run,
+    RunDetails,
+    SourceFile,
+    Webapp,
+    WebappFile,
+    WebappVersion,
+)
 from openhexa.companion._util import format_options
 from openhexa.companion.runs import RunStatus
-from openhexa.companion.server.policy import Capability
-from openhexa.companion.server.tools._access import Access
-from openhexa.companion.server.tools._shared import (
-    CREATE,
+from openhexa.companion.server.tools import (
     DEFAULT_LIST_LIMIT,
-    DESTRUCTIVE,
     READ_ONLY,
+    Access,
     ListLimitArg,
     PipelineArg,
     RunArg,
     WorkspaceArg,
     is_uuid,
+    join_notes,
     truncation_note,
 )
 
-# Versions listed with a pipeline when no limit is given.
+# Pipeline & run limits.
 DEFAULT_VERSION_LIMIT = 10
-# Runs listed when no limit is given.
 DEFAULT_RUN_LIMIT = 20
-# Run messages returned when no limit is given, the latest ones.
 DEFAULT_MESSAGE_LIMIT = 100
-# Characters of logs returned when no length is given.
 DEFAULT_LOG_LENGTH = 20_000
-# Characters of source code returned by one call.
 MAX_SOURCE_LENGTH = 50_000
-# Replaces the values of secret parameters, which OpenHEXA returns in clear.
+# Replaces values of secret parameters, which OpenHEXA returns in clear.
 SECRET_MASK = "<secret>"
-# Parameter type whose values are hidden.
 SECRET_TYPE = "secret"
+# Webapp limits.
+DEFAULT_WEBAPP_FILE_LIMIT = 200
+STATIC_TYPE = "STATIC"
 
 PipelineVersionArg = Annotated[
     str | None,
@@ -149,12 +155,6 @@ class RunInfo(RunSummary):
     note: str | None = Field(description="Explains how to get more results, if truncated.")
 
 
-class RunChange(RunSummary):
-    workspace: str = Field(description="Slug of the workspace.")
-    pipeline: str = Field(description="Code of the pipeline.")
-    parameters: dict[str, Any] = Field(description="Parameter values of the run.")
-
-
 class SourceFileInfo(BaseModel):
     path: str = Field(description="Path of the file, such as 'pipeline.py'.")
     size: int = Field(description="Size in bytes.")
@@ -180,7 +180,47 @@ class RunLogs(BaseModel):
     note: str | None = Field(description="Explains how to read the parts not returned, if any.")
 
 
+class WebappSummary(BaseModel):
+    webapp: str = Field(description="Slug identifying the webapp in other tools.")
+    name: str = Field(description="Display name.")
+    type: str = Field(description="'STATIC', 'IFRAME' or 'SUPERSET'.")
+    url: str = Field(description="Where the webapp is served.")
+    public: bool = Field(description="Whether anyone can open it without signing in.")
+
+
+class WebappList(BaseModel):
+    workspace: str = Field(description="Slug of the workspace.")
+    webapps: list[WebappSummary] = Field(description="Webapps of the workspace.")
+    total_webapps: int = Field(description="Number of webapps of the workspace.")
+    note: str | None = Field(description="Explains how to get more results, if truncated.")
+
+
+class WebappFileInfo(BaseModel):
+    path: str = Field(description="Path from the root of the site, such as 'assets/app.js'.")
+    size: int = Field(description="Size in bytes.")
+
+
+class WebappVersionInfo(BaseModel):
+    version_id: str = Field(description="OpenHEXA ID of the version.")
+    message: str = Field(description="Description of the change.")
+    created_at: datetime = Field(description="When the version was published.")
+    author: str = Field(description="Who published it.")
+
+
+class WebappDetails(WebappSummary):
+    workspace: str = Field(description="Slug of the workspace.")
+    description: str = Field(description="What the webapp shows. Empty if undocumented.")
+    scopes: list[str] = Field(description="OpenHEXA operations allowed to the webapp.")
+    published_version_id: str | None = Field(description="ID of the version served.")
+    files: list[WebappFileInfo] = Field(description="Files of the version served.")
+    total_files: int = Field(description="Number of files of the version served.")
+    versions: list[WebappVersionInfo] = Field(description="Versions, newest first.")
+    note: str | None = Field(description="Explains how to get more results, if truncated.")
+
+
 def register(server: MCPServer, access: Access) -> None:
+    # Pipelines & runs.
+
     @server.tool(
         name="openhexa_list_pipelines",
         title="List OpenHEXA pipelines",
@@ -231,8 +271,8 @@ def register(server: MCPServer, access: Access) -> None:
 
         selected_version is the requested version, the latest by default, or null if
         none was deployed. It lists the parameters, whose code is the key that
-        openhexa_start_pipeline_run takes, and configured_values, the values configured
-        in OpenHEXA that runs use when they give none, before the parameter's default.
+        `hexa pipelines run` takes, and configured_values, the values configured in
+        OpenHEXA that runs use when they give none, before the parameter's default.
         timeout is in seconds, null for OpenHEXA's default. Values of secret parameters
         are masked as '<secret>'. A version's code and parameters do not change once
         deployed; versions are listed newest first.
@@ -460,82 +500,103 @@ def register(server: MCPServer, access: Access) -> None:
             note=note,
         )
 
+    # Webapps.
 
-def register_writes(server: MCPServer, access: Access) -> None:
     @server.tool(
-        name="openhexa_start_pipeline_run",
-        title="Start an OpenHEXA pipeline run",
-        annotations=CREATE,
+        name="openhexa_list_webapps",
+        title="List OpenHEXA webapps",
+        annotations=READ_ONLY,
     )
-    async def start_pipeline_run(
+    async def list_webapps(
+        workspace: WorkspaceArg, limit: ListLimitArg = DEFAULT_LIST_LIMIT
+    ) -> WebappList:
+        """List the webapps of an OpenHEXA workspace, with their type and URL.
+
+        Types are 'STATIC' for sites published from files, 'IFRAME' for an embedded URL
+        and 'SUPERSET' for a dashboard. public is true when anyone can open the webapp
+        without signing in.
+        """
+        items = await access.run(workspace, lambda client: client.webapps.list())
+        return WebappList(
+            workspace=workspace,
+            webapps=[_webapp_summary(w) for w in items[:limit]],
+            total_webapps=len(items),
+            note=truncation_note(len(items), limit, "webapps"),
+        )
+
+    @server.tool(
+        name="openhexa_get_webapp",
+        title="Get an OpenHEXA webapp",
+        annotations=READ_ONLY,
+    )
+    async def get_webapp(
         workspace: WorkspaceArg,
-        pipeline: PipelineArg,
-        version: PipelineVersionArg = None,
-        parameters: Annotated[
-            dict[str, JsonValue] | None,
+        webapp: Annotated[
+            str,
             Field(
-                description="Parameter values by parameter code, as listed by "
-                "openhexa_get_pipeline. Parameters without a value use the value "
-                "configured in OpenHEXA, then their default."
+                description="Slug of the webapp, as given by openhexa_list_webapps or "
+                "openhexa_search."
             ),
-        ] = None,
-    ) -> RunChange:
-        """Start a run of an OpenHEXA pipeline and return its ID and initial status.
+        ],
+        file_limit: Annotated[
+            int, Field(ge=1, description="Maximum number of files to return.")
+        ] = DEFAULT_WEBAPP_FILE_LIMIT,
+        version_limit: Annotated[
+            int, Field(ge=1, description="Maximum number of versions to return, newest first.")
+        ] = DEFAULT_VERSION_LIMIT,
+    ) -> WebappDetails:
+        """Read an OpenHEXA webapp: its description and, for static webapps, files and versions.
 
-        Returns once OpenHEXA has queued the run, without waiting for it to finish. The
-        run continues in OpenHEXA; openhexa_get_pipeline_run reads its status, messages
-        and outputs. Values of secret parameters are masked as '<secret>'.
+        scopes are the OpenHEXA operations the webapp may perform for the person viewing
+        it, such as 'DATASETS_READ'. A static webapp serves the version
+        published_version_id, which may be earlier than the latest one; files are that
+        version's, with sizes in bytes, and versions are listed newest first. Other
+        webapps have no files or versions.
         """
 
-        def start(client: Client) -> tuple[Run, set[str]]:
-            selected = (
-                client.pipelines.version(pipeline)
-                if version is None
-                else _find_version(client, pipeline, version, client.pipelines.versions(pipeline))
-            )
-            return client.runs.start(selected, parameters), _secret_codes(selected)
+        def read(client: Client) -> tuple[Webapp, list[WebappFile], list[WebappVersion]]:
+            found = client.webapps.get(webapp)
+            if found.type != STATIC_TYPE:
+                return found, [], []
+            files = client.webapps.files(webapp)
+            # One more than needed, to tell whether there are older versions.
+            versions = client.webapps.versions(webapp, limit=version_limit + 1)
+            return found, files, versions
 
-        run, secrets = await access.run(workspace, start, capability=Capability.PIPELINE_RUN)
-        return _run_change(workspace, run, secrets)
-
-    @server.tool(
-        name="openhexa_stop_pipeline_run",
-        title="Stop an OpenHEXA pipeline run",
-        annotations=DESTRUCTIVE,
-    )
-    async def stop_pipeline_run(workspace: WorkspaceArg, run: RunArg) -> RunChange:
-        """Stop a queued or running OpenHEXA pipeline run.
-
-        OpenHEXA marks the run 'terminating', then 'stopped' once the process has ended.
-        """
-
-        def stop(client: Client) -> tuple[Run, set[str]]:
-            stopped = client.runs.stop(run)
-            return stopped, _run_secret_codes(client, stopped)
-
-        stopped, secrets = await access.run(workspace, stop, capability=Capability.PIPELINE_RUN)
-        return _run_change(workspace, stopped, secrets)
+        found, files, versions = await access.run(workspace, read)
+        return WebappDetails(
+            **_webapp_summary(found).model_dump(),
+            workspace=workspace,
+            description=found.description,
+            scopes=found.scopes,
+            published_version_id=found.version,
+            files=[WebappFileInfo(path=f.path, size=f.size) for f in files[:file_limit]],
+            total_files=len(files),
+            versions=[
+                WebappVersionInfo(
+                    version_id=v.id, message=v.message, created_at=v.created_at, author=v.author
+                )
+                for v in versions[:version_limit]
+            ],
+            note=join_notes(
+                truncation_note(len(files), file_limit, "files", "file_limit"),
+                f"Showing the latest {version_limit} versions; there are older ones. Call "
+                "again with a higher version_limit to see them."
+                if len(versions) > version_limit
+                else None,
+            ),
+        )
 
 
 def _find_version(
     client: Client, pipeline: str, version: str, versions: list[PipelineVersion]
 ) -> PipelineVersion:
-    """Find a version by its label among `versions`, else by ID or name."""
     for item in versions:
         if item.label == version:
             return item
     if is_uuid(version):
         return client.pipelines.version(pipeline, version_id=version)
     return client.pipelines.version(pipeline, version)
-
-
-def _run_change(workspace: str, run: Run, secrets: set[str]) -> RunChange:
-    return RunChange(
-        **_run_fields(run),
-        workspace=workspace,
-        pipeline=run.pipeline,
-        parameters=_mask(run.parameters, secrets),
-    )
 
 
 def _pipeline(pipeline: Pipeline) -> PipelineSummary:
@@ -585,14 +646,12 @@ def _secret_codes(version: PipelineVersion) -> set[str]:
 
 
 def _run_secret_codes(client: Client, run: Run) -> set[str]:
-    """Codes of the secret parameters of the version that `run` ran."""
     if run.version_id is None:
         return set()
     return _secret_codes(client.pipelines.version(run.pipeline, version_id=run.version_id))
 
 
 def _mask(values: dict[str, Any], secrets: set[str]) -> dict[str, Any]:
-    """Replace the non-empty values of secret parameters with `SECRET_MASK`."""
     return {
         code: SECRET_MASK if code in secrets and value else value for code, value in values.items()
     }
@@ -622,3 +681,13 @@ def _log_note(start: int, end: int, total: int, length: int) -> str | None:
     if end < total:
         parts.append(f"Characters from {end} are not shown: call again with offset={end}.")
     return " ".join(parts) or None
+
+
+def _webapp_summary(webapp: Webapp) -> WebappSummary:
+    return WebappSummary(
+        webapp=webapp.slug,
+        name=webapp.name,
+        type=webapp.type,
+        url=webapp.url,
+        public=webapp.public,
+    )

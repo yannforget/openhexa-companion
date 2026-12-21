@@ -5,16 +5,17 @@ OpenHEXA workspaces. To add it to a client, see the [README](../README.md#the-mc
 
 ## Access
 
-When you connect a client, the server opens a page where you enter a token and choose a
-permission preset for each workspace the client may use:
+Direct MCP tools are **strictly read-only**. When you connect a client, the server opens a
+page where you enter a token and choose a permission level for each workspace—governing
+what `hexa` CLI sessions the client may request:
 
 - **Read-only**: read datasets, files, database tables and SQL, saved queries, pipelines
-  and webapps.
-- **Builder** *(default)*: Read-only plus editing documentation and saved queries,
-  publishing datasets, uploading private workspace files and publishing private webapps.
+  and webapps. No changes to the workspace.
+- **Builder** *(default)*: Read-only plus CLI sessions that edit documentation and saved
+  queries, publish datasets, upload private workspace files and publish private webapps.
   Deletes, public exposure, pipeline runs/deploys and secret reads stay off.
-- **Full**: Builder plus running and deploying pipelines, deleting items and publishing
-  public webapps or files. Raw database passwords, connection secrets and pipeline
+- **Full**: Builder plus CLI sessions that run and deploy pipelines, delete items and
+  publish public webapps or files. Raw database passwords, connection secrets and pipeline
   parameter values remain hidden.
 
 The client gets its own OAuth credentials, never your OpenHEXA tokens. On `/account`, you
@@ -62,6 +63,6 @@ allow that host too. Polars reads the files without any extension.
   instances that keep files on their own disk or in private storage.
 - Each workspace needs its own token.
 - One server serves one OpenHEXA instance.
-- Direct MCP tools don't publish datasets, upload files or deploy code; use `hexa` (with
-  a local `.env` or a companion CLI session) for those workflows.
+- Direct MCP tools are strictly read-only; all writes, publishing and pipeline runs go
+  through `hexa` (with a local `.env` or an approved `openhexa_request_cli_write_session`).
 - It replaces OpenHEXA's built-in MCP server; don't enable both in the same client.

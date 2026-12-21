@@ -1,4 +1,4 @@
-"""Tests for the policy model, GraphQL proxy allowlist, ownership checks and CLI sessions."""
+"""Tests for the ordered level model, GraphQL proxy allowlist, ownership checks and CLI sessions."""
 
 import importlib
 import json
@@ -12,13 +12,12 @@ from graphql import FieldNode, OperationDefinitionNode, OperationType, parse
 from starlette.applications import Starlette
 
 import openhexa.companion as companion_pkg
-from openhexa.companion.server.config import Config
-from openhexa.companion.server.policy import Capability, Preset, preset_capabilities
-from openhexa.companion.server.proxy import GraphQLProxy
-from openhexa.companion.server.proxy.rules import (
+from openhexa.companion.server.config import Config, Level
+from openhexa.companion.server.proxy import (
     BLOCKED_LIBRARY_FIELDS,
     MUTATION_RULES,
     QUERY_RULES,
+    GraphQLProxy,
 )
 from openhexa.companion.server.store import NewWorkspace, Store
 
@@ -26,9 +25,9 @@ SECRET_KEY = "test-secret-key-at-least-thirty-two-characters"
 
 
 def _setup_store(
-    preset: Preset = Preset.BUILDER,
+    grant_level: Level = Level.BUILDER,
     *,
-    session_caps: frozenset[Capability] | None = None,
+    session_level: Level = Level.READ_ONLY,
 ) -> tuple[Config, Store, str, str]:
     config = Config(
         public_url="https://companion.test",
@@ -37,22 +36,22 @@ def _setup_store(
         database=":memory:",
     )
     store = Store(":memory:", config.fernet_key())
-    store.oauth.save_client("c1", '{"client_id": "c1", "client_name": "Claude"}')
-    req_id = store.oauth.create_pending("c1", "{}")
-    code = store.oauth.complete_pending(
+    store.save_client("c1", '{"client_id": "c1", "client_name": "Claude"}')
+    req_id = store.create_pending("c1", "{}")
+    code = store.complete_pending(
         req_id,
         user_id="u1",
         user_email="alice@example.org",
         workspaces=[NewWorkspace("ws-a", "Workspace A", "real-openhexa-token")],
-        capabilities={"ws-a": preset_capabilities(preset)},
+        levels={"ws-a": grant_level},
     )
     assert code is not None
-    loaded = store.oauth.get_code(code)
+    loaded = store.get_code(code)
     assert loaded is not None
-    issued = store.cli_sessions.create(
+    issued = store.create_cli_session(
         grant_id=loaded.grant_id,
         workspace="ws-a",
-        capabilities=session_caps or frozenset({Capability.READ}),
+        level=session_level,
         lifetime=600,
     )
     return config, store, loaded.grant_id, issued.token
@@ -61,11 +60,13 @@ def _setup_store(
 def _make_proxy(
     upstream_handler: Callable[[dict[str, Any]], dict[str, Any]],
     *,
-    preset: Preset = Preset.BUILDER,
-    session_caps: frozenset[Capability] | None = None,
+    grant_level: Level = Level.BUILDER,
+    session_level: Level = Level.READ_ONLY,
     max_body_bytes: int = 25 * 1024 * 1024,
 ) -> tuple[Store, str, str, httpx2.AsyncClient]:
-    config, store, grant_id, token = _setup_store(preset=preset, session_caps=session_caps)
+    config, store, grant_id, token = _setup_store(
+        grant_level=grant_level, session_level=session_level
+    )
 
     def handle_upstream(request: httpx2.Request) -> httpx2.Response:
         assert request.headers["Authorization"] == "Bearer real-openhexa-token"
@@ -86,8 +87,14 @@ def _make_proxy(
     return store, grant_id, token, client
 
 
+def test_level_ordering():
+    assert Level.READ_ONLY < Level.BUILDER < Level.FULL
+    assert min(Level.FULL, Level.BUILDER) is Level.BUILDER
+    assert max(Level.READ_ONLY, Level.FULL) is Level.FULL
+
+
 def test_every_library_graphql_operation_is_covered_by_proxy_rules():
-    """Keep `proxy/rules.py` in sync with every query and mutation sent by the library."""
+    """Keep `server/proxy.py` in sync with every query and mutation sent by the library."""
     missing: list[str] = []
     for modinfo in pkgutil.iter_modules(companion_pkg.__path__):
         if modinfo.ispkg or modinfo.name.startswith("_"):
@@ -110,7 +117,7 @@ def test_every_library_graphql_operation_is_covered_by_proxy_rules():
                         missing.append(
                             f"{modinfo.name}.{attr}:{defn.operation.value}:{sel.name.value}"
                         )
-    assert missing == [], f"Library GraphQL operations missing from proxy/rules.py: {missing}"
+    assert missing == [], f"Library GraphQL operations missing from server/proxy.py: {missing}"
 
 
 @pytest.mark.anyio
@@ -137,7 +144,7 @@ async def test_proxy_scrubs_config_and_blocks_secrets_and_graph_escapes():
             }
         }
 
-    store, _grant, token, client = _make_proxy(upstream, preset=Preset.BUILDER)
+    store, _grant, token, client = _make_proxy(upstream, grant_level=Level.BUILDER)
     headers = {"Authorization": f"Bearer {token}"}
     async with client:
         # Allowed read: `configuration` and `config` are always wiped to None
@@ -166,7 +173,7 @@ async def test_proxy_scrubs_config_and_blocks_secrets_and_graph_escapes():
             await client.post("/graphql/", headers=headers, json={"query": link_ok})
         ).status_code == 200
 
-        # Blocked: cross-workspace, graph escapes, secrets, aliased scrubs, introspection
+        # Blocked: cross-workspace, graph escapes, secrets, aliased scrubs, writes, introspection
         blocked_queries = [
             'query { workspace(slug: "ws-b") { slug } }',
             'query { workspace(slug: "ws-a") { organization { workspaces { items { slug } } } } }',
@@ -214,15 +221,9 @@ async def test_proxy_enforces_ownership_public_gates_token_leak_and_live_revocat
             return {"data": {"createWebapp": {"success": True, "errors": []}}}
         return {"data": {}}
 
-    caps = frozenset(
-        {
-            Capability.READ,
-            Capability.DOCS_WRITE,
-            Capability.DATA_PUBLISH,
-            Capability.WEBAPP_PUBLISH,
-        }
+    store, grant_id, token, client = _make_proxy(
+        upstream, grant_level=Level.BUILDER, session_level=Level.BUILDER
     )
-    store, grant_id, token, client = _make_proxy(upstream, preset=Preset.BUILDER, session_caps=caps)
     headers = {"Authorization": f"Bearer {token}"}
     async with client:
         # Owned dataset mutation succeeds; foreign dataset mutation is blocked
@@ -241,7 +242,7 @@ async def test_proxy_enforces_ownership_public_gates_token_leak_and_live_revocat
             await client.post("/graphql/", headers=headers, json={"query": foreign_mut})
         ).status_code == 403
 
-        # Public gates: public/ upload, isPublic webapp, dataset visibility=PUBLIC all blocked
+        # Public gates: public/ upload, isPublic webapp, dataset visibility=PUBLIC all need `full`
         pub_file = (
             'mutation { prepareObjectUpload(input: {workspaceSlug: "ws-a", '
             'objectKey: "public/leak.csv"}) { success } }'
@@ -280,15 +281,15 @@ async def test_proxy_enforces_ownership_public_gates_token_leak_and_live_revocat
         ).status_code == 403
 
         # Live ceiling downgrade takes effect immediately on the active CLI session
-        store.grants.set_grant_workspaces(
-            "u1", [grant_id], ["ws-a"], {(grant_id, "ws-a"): preset_capabilities(Preset.READ_ONLY)}
+        store.set_grant_workspaces(
+            "u1", [grant_id], ["ws-a"], {(grant_id, "ws-a"): Level.READ_ONLY}
         )
         assert (
             await client.post("/graphql/", headers=headers, json={"query": priv_file})
         ).status_code == 403
 
         # Live revocation invalidates token immediately (401)
-        assert store.cli_sessions.revoke_all_for_user("u1") == 1
+        assert store.revoke_all_cli_sessions("u1") == 1
         after_revoke = await client.post(
             "/graphql/",
             headers=headers,

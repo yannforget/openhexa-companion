@@ -40,9 +40,11 @@ Ground rules:
 
 ## Getting oriented
 
-Read the homepage with `openhexa_get_workspace`, then use `openhexa_search` with
-alternatives in one query (synonyms, abbreviations, other languages). Read a dataset's
-description, or the saved queries that use a table, before interpreting its values.
+Read the homepage with `openhexa_get_workspace` (and any referenced text docs such as
+`docs/index.md` with `openhexa_list_files` / `openhexa_read_file`), then use
+`openhexa_search` with alternatives in one query (synonyms, abbreviations, other
+languages). Read a dataset's description, or the saved queries that use a table, before
+interpreting its values.
 
 ## Analysing a dataset file
 
@@ -73,18 +75,14 @@ file or saved code: anyone holding it can download the file until it expires.
 `openhexa_get_pipeline_source` for the version that ran, so that line numbers match the
 traceback.
 
-## Writes
+## Writes and CLI sessions
 
-Show what will change and ask first. `openhexa_update_workspace_homepage` and
-`openhexa_update_dataset` replace the whole text, so read the current one and keep what
-should stay. `openhexa_start_pipeline_run` can take long and change data: confirm the
-version and parameters.
-
-## Not possible here
-
-Publishing datasets, writing or deploying pipelines, workspace files and publishing
-webapps need the `hexa` CLI or the OpenHEXA web interface. Say so rather than working
-around it.
+Direct `openhexa_*` MCP tools are strictly read-only. If you have a shell sandbox with
+the `hexa` CLI, call `openhexa_create_cli_session` for read-only CLI work or
+`openhexa_request_cli_write_session` (default `level="builder"`, or `"full"` for
+pipeline runs/deploys, deletes or public publishing) after confirming the planned
+changes with the user. Without a shell sandbox, say that changes need `hexa` or the
+OpenHEXA web interface rather than working around it.
 
 ## Troubleshooting
 

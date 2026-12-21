@@ -6,7 +6,6 @@ export interface PresetInfo {
   id: PresetId;
   label: string;
   description: string;
-  capabilities: string[];
 }
 
 export interface ConnectRequestData {
@@ -39,7 +38,7 @@ export interface ActiveCliSession {
   grant_id: string;
   client_name: string;
   workspace: string;
-  capabilities: string[];
+  level: PresetId;
   created_at: string;
   expires_at: string;
 }

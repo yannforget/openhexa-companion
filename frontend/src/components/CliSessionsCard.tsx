@@ -1,7 +1,13 @@
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import type { ActiveCliSession } from "@/lib/api";
+import type { ActiveCliSession, PresetId } from "@/lib/api";
+
+const LEVEL_LABELS: Record<PresetId, string> = {
+  read_only: "Read-only",
+  builder: "Builder",
+  full: "Full",
+};
 
 interface CliSessionsCardProps {
   sessions: ActiveCliSession[];
@@ -57,14 +63,9 @@ export function CliSessionsCard({
                     <span className="text-xs text-muted-foreground">via {item.client_name}</span>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {item.capabilities.map((cap) => (
-                      <Badge
-                        key={cap}
-                        variant={cap === "read" ? "secondary" : "default"}
-                      >
-                        {cap}
-                      </Badge>
-                    ))}
+                    <Badge variant={item.level === "read_only" ? "secondary" : "default"}>
+                      {LEVEL_LABELS[item.level] ?? item.level}
+                    </Badge>
                     <span className="text-xs text-muted-foreground">
                       · expires {formatExpiry(item.expires_at)}
                     </span>

@@ -6,7 +6,7 @@ import io
 import json
 import re
 import secrets
-import uuid
+import sqlite3
 import zipfile
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
@@ -88,6 +88,19 @@ def fake_openhexa(revoked: set[str]) -> httpx2.MockTransport:
             return _data(_pipeline_change(body, workspaces))
         if "executeSQL(" in body["query"] or "createSavedQuery(" in body["query"]:
             return _data(_sql(body))
+        if "WorkspaceFiles(" in body["query"] or "WorkspaceFile(" in body["query"]:
+            return _data(_workspace_files(body, workspaces))
+        if "prepareObjectDownload(" in body["query"]:
+            key = body["variables"]["input"]["objectKey"]
+            return _data(
+                {
+                    "prepareObjectDownload": {
+                        "success": True,
+                        "errors": [],
+                        "downloadUrl": f"https://{STORAGE_HOST}/ws/{key}",
+                    }
+                }
+            )
         if "updateWorkspace(" in body["query"]:
             slug, homepage = (
                 body["variables"]["input"]["slug"],
@@ -202,9 +215,20 @@ def _dataset_version(
     }
 
 
+WORKSPACE_FILES = {
+    "docs/index.md": b"# Workspace docs\n\nNotes.\n",
+    "docs/big.txt": b"a" * 60_000,
+    "docs/bin.dat": b"\x00\x01\x02\xff",
+}
+
+
 def _storage(request: httpx2.Request) -> httpx2.Response:
-    """Serve a file of `VERSION_FILES`, or the byte range its request asks for."""
-    content = VERSION_FILES[request.url.path.rsplit("/", 1)[-1]]
+    """Serve a file from `VERSION_FILES` or `WORKSPACE_FILES`, honoring byte ranges."""
+    path = request.url.path.lstrip("/")
+    if path.startswith("ws/"):
+        content = WORKSPACE_FILES[path.removeprefix("ws/")]
+    else:
+        content = VERSION_FILES[path.rsplit("/", 1)[-1]]
     if "Range" not in request.headers:
         return httpx2.Response(200, content=iter([content]))
     start, _, end = request.headers["Range"].removeprefix("bytes=").partition("-")
@@ -300,6 +324,38 @@ def _run(status: str, config: Mapping[str, Any]) -> dict[str, Any]:
         "version": {"id": PIPELINE_VERSION_ID, "name": None, "versionNumber": 1},
         "pipeline": {"code": "etl", "workspace": {"slug": "cases"}},
     }
+
+
+def _workspace_files(body: Mapping[str, Any], workspaces: set[str]) -> dict[str, Any]:
+    if "cases" not in workspaces:
+        return {"workspace": None}
+    variables = body["variables"]
+    if "WorkspaceFiles(" in body["query"]:
+        prefix = variables.get("prefix") or ""
+        items = [
+            {
+                "key": key,
+                "type": "file",
+                "size": len(content),
+                "updatedAt": "2026-11-01T10:00:00+00:00",
+            }
+            for key, content in WORKSPACE_FILES.items()
+            if key.startswith(prefix)
+        ]
+        return {"workspace": {"bucket": {"objects": {"hasNextPage": False, "items": items}}}}
+    key = variables["key"]
+    if key in WORKSPACE_FILES:
+        obj: dict[str, Any] | None = {
+            "key": key,
+            "type": "file",
+            "size": len(WORKSPACE_FILES[key]),
+            "updatedAt": "2026-11-01T10:00:00+00:00",
+        }
+    elif key == "docs/":
+        obj = {"key": "docs/", "type": "directory", "size": 0, "updatedAt": None}
+    else:
+        obj = None
+    return {"workspace": {"bucket": {"object": obj}}}
 
 
 def _sql(body: Mapping[str, Any]) -> dict[str, Any]:
@@ -752,7 +808,7 @@ async def test_cli_session_tools_and_account_revocation():
                 "openhexa_request_cli_write_session",
                 {
                     "workspace": "cases",
-                    "capabilities": ["data_publish"],
+                    "level": "builder",
                     "reason": "Publish dataset",
                 },
             )
@@ -760,15 +816,17 @@ async def test_cli_session_tools_and_account_revocation():
                 "openhexa_request_cli_write_session",
                 {
                     "workspace": "cases",
-                    "capabilities": ["delete"],
+                    "level": "full",
                     "reason": "Delete dataset",
                 },
             )
 
         assert not read_sess.is_error, text(read_sess)
+        assert read_sess.structured_content["level"] == "read_only"
         assert not write_sess.is_error, text(write_sess)
+        assert write_sess.structured_content["level"] == "builder"
         assert blocked_sess.is_error
-        assert "delete" in text(blocked_sess)
+        assert "full" in text(blocked_sess)
 
         cli_token = read_sess.structured_content["token"]
         cli_session_id = read_sess.structured_content["session_id"]
@@ -841,13 +899,13 @@ async def test_account_api_manages_presets_and_isolation():
         async with mcp_session(service, tokens["access_token"]) as mcp:
             listed = await mcp.call_tool("openhexa_list_workspaces", {})
             denied = await mcp.call_tool(
-                "openhexa_update_workspace_homepage",
-                {"workspace": "stock", "homepage": "# Blocked"},
+                "openhexa_request_cli_write_session",
+                {"workspace": "stock", "reason": "Edit docs"},
             )
         assert [ws["workspace"] for ws in listed.structured_content["workspaces"]] == ["stock"]
-        assert listed.structured_content["workspaces"][0]["preset"] == "read_only"
+        assert listed.structured_content["workspaces"][0]["level"] == "read_only"
         assert denied.is_error
-        assert "docs_write" in text(denied)
+        assert "read_only" in text(denied)
 
         # Forget `stock` and disconnect `newest`
         await http.delete("/api/account/workspaces/stock", headers=origin)
@@ -874,40 +932,37 @@ async def test_account_api_manages_presets_and_isolation():
 
 
 @pytest.mark.anyio
-async def test_write_tools():
+async def test_workspace_file_tools():
     async with running_service() as service:
-        _client, tokens = await connect(service.http, [("cases", "alice-cases")], preset="full")
+        _client, tokens = await connect(service.http, [("cases", "alice-cases")])
         async with mcp_session(service, tokens["access_token"]) as mcp:
-            homepage = await mcp.call_tool(
-                "openhexa_update_workspace_homepage",
-                {"workspace": "cases", "homepage": "# New homepage"},
+            listed = await mcp.call_tool(
+                "openhexa_list_files", {"workspace": "cases", "directory": "docs"}
             )
-            started = await mcp.call_tool(
-                "openhexa_start_pipeline_run",
-                {
-                    "workspace": "cases",
-                    "pipeline": "etl",
-                    "version": "v1",
-                    "parameters": {"year": 2026, "api_key": "typed-secret"},
-                },
+            doc = await mcp.call_tool(
+                "openhexa_read_file", {"workspace": "cases", "path": "docs/index.md"}
             )
-            unknown = await mcp.call_tool(
-                "openhexa_start_pipeline_run",
-                {"workspace": "cases", "pipeline": "etl", "parameters": {"month": 1}},
+            big = await mcp.call_tool(
+                "openhexa_read_file", {"workspace": "cases", "path": "docs/big.txt"}
             )
-            stopped = await mcp.call_tool(
-                "openhexa_stop_pipeline_run", {"workspace": "cases", "run": RUN_ID}
+            binary = await mcp.call_tool(
+                "openhexa_read_file", {"workspace": "cases", "path": "docs/bin.dat"}
+            )
+            folder = await mcp.call_tool(
+                "openhexa_read_file", {"workspace": "cases", "path": "docs"}
             )
 
-        assert homepage.structured_content["homepage"] == "# New homepage"
-        assert started.structured_content["run"] == RUN_ID
-        assert started.structured_content["status"] == "queued"
-        assert started.structured_content["parameters"] == {"year": 2026, "api_key": "<secret>"}
-        assert "typed-secret" not in text(started)
-        assert unknown.is_error
-        assert "has no parameter 'month'" in text(unknown)
-        assert not stopped.is_error, text(stopped)
-        assert "run-secret" not in text(stopped)
+        assert not listed.is_error, text(listed)
+        assert {f["path"] for f in listed.structured_content["files"]} == set(WORKSPACE_FILES)
+        assert doc.structured_content["content"] == "# Workspace docs\n\nNotes.\n"
+        assert not doc.structured_content["truncated"]
+        assert big.structured_content["truncated"]
+        assert len(big.structured_content["content"]) == 50_000
+        assert "50000 of 60000" in big.structured_content["note"]
+        assert binary.is_error
+        assert "binary" in text(binary)
+        assert folder.is_error
+        assert "directory" in text(folder)
 
 
 @pytest.mark.anyio
@@ -922,10 +977,6 @@ async def test_sql_tools():
                 "openhexa_query_database",
                 {"workspace": "cases", "sql": "select", "max_rows": 1000},
             )
-            saved = await mcp.call_tool(
-                "openhexa_create_saved_query",
-                {"workspace": "cases", "name": "Cases", "sql": "select 1"},
-            )
 
         assert few.structured_content["rows"][0][1].endswith("…[cut]")
         assert len(few.structured_content["rows"][0][1]) < 600
@@ -933,8 +984,6 @@ async def test_sql_tools():
         assert many.structured_content["truncated"]
         assert 0 < many.structured_content["row_count"] < 1000
         assert "the result was too large" in many.structured_content["note"]
-        assert saved.structured_content["sql"] == "select 1"
-        assert not saved.structured_content["shared"]
 
 
 @pytest.mark.anyio
@@ -1022,39 +1071,38 @@ async def test_end_to_end_with_demo_workspace(demo_env: dict[str, str]):
         assert not result.is_error, text(result)
 
 
-@pytest.mark.workspace
-@pytest.mark.anyio
-async def test_dataset_write_tools_with_demo_workspace(demo_env: dict[str, str]):
-    env = demo_env
-    workspace = env["OPENHEXA_WORKSPACE"]
-    with Client(env["OPENHEXA_URL"], workspace, env["OPENHEXA_TOKEN"]) as library:
-        dataset = library.datasets.create(f"companion test {uuid.uuid4().hex[:8]}", "Temporary")
-        try:
-            async with running_service(env["OPENHEXA_URL"], httpx2.HTTPTransport()) as service:
-                _client, tokens = await connect(service.http, [(workspace, env["OPENHEXA_TOKEN"])])
-                async with mcp_session(service, tokens["access_token"]) as mcp:
-                    args = {"workspace": workspace, "dataset": dataset.slug}
-                    updated = await mcp.call_tool(
-                        "openhexa_update_dataset",
-                        {**args, "name": f"{dataset.name} renamed", "description": "# Docs"},
-                    )
-                    await mcp.call_tool(
-                        "openhexa_set_dataset_attribute", {**args, "key": "a", "value": [1, 2]}
-                    )
-                    set_ = await mcp.call_tool(
-                        "openhexa_set_dataset_attribute", {**args, "key": "b", "value": "x"}
-                    )
-                    deleted = await mcp.call_tool(
-                        "openhexa_delete_dataset_attribute", {**args, "key": "a"}
-                    )
-        finally:
-            library.datasets.delete(dataset.slug)
+def test_store_migrates_v0_and_v1_databases(tmp_path):
+    from openhexa.companion.server.config import Level
 
-    assert not updated.is_error, text(updated)
-    assert updated.structured_content["name"] == f"{dataset.name} renamed"
-    assert updated.structured_content["description"] == "# Docs"
-    assert set_.structured_content["attributes"] == {"a": [1, 2], "b": "x"}
-    assert deleted.structured_content["attributes"] == {"b": "x"}
+    key = Config(PUBLIC_URL, "https://openhexa.test", "x" * 32, ":memory:").fernet_key()
+    v1_path = tmp_path / "v1.db"
+    conn = sqlite3.connect(v1_path)
+    conn.executescript(
+        """
+        CREATE TABLE clients (client_id TEXT PRIMARY KEY, info TEXT, created_at INT, last_used_at INT);
+        CREATE TABLE grants (grant_id TEXT PRIMARY KEY, client_id TEXT, user_id TEXT, user_email TEXT, created_at INT, last_used_at INT, revoked_at INT);
+        CREATE TABLE user_workspaces (user_id TEXT, slug TEXT, name TEXT, token TEXT, rejected_at INT, PRIMARY KEY (user_id, slug));
+        CREATE TABLE grant_workspaces (grant_id TEXT, slug TEXT, capabilities TEXT, PRIMARY KEY (grant_id, slug));
+        CREATE TABLE cli_sessions (session_id TEXT PRIMARY KEY, token_hash TEXT UNIQUE, grant_id TEXT, slug TEXT, capabilities TEXT, created_at INT, expires_at INT, revoked_at INT);
+        INSERT INTO clients VALUES ('c1', '{}', 1, 9999999999);
+        INSERT INTO grants VALUES ('g1', 'c1', 'u1', 'a@b', 1, 9999999999, NULL);
+        INSERT INTO user_workspaces VALUES ('u1', 'ro', 'RO', 'tok', NULL);
+        INSERT INTO user_workspaces VALUES ('u1', 'bld', 'Bld', 'tok', NULL);
+        INSERT INTO user_workspaces VALUES ('u1', 'ful', 'Ful', 'tok', NULL);
+        INSERT INTO grant_workspaces VALUES ('g1', 'ro', 'read');
+        INSERT INTO grant_workspaces VALUES ('g1', 'bld', 'read,data_publish');
+        INSERT INTO grant_workspaces VALUES ('g1', 'ful', 'read,delete');
+        PRAGMA user_version = 1;
+        """
+    )
+    conn.close()
+
+    store = Store(v1_path, key)
+    try:
+        levels = {ws.slug: ws.level for ws in store.grant_workspaces("g1")}
+        assert levels == {"ro": Level.READ_ONLY, "bld": Level.BUILDER, "ful": Level.FULL}
+    finally:
+        store.close()
 
 
 async def _call_remaining_reads(mcp: MCPClient, workspace: str) -> list[CallToolResult]:

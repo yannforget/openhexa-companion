@@ -48,17 +48,16 @@ database tables.
 
 What you can ask your AI client to do:
 
-- explore a workspace, read dataset descriptions and changelogs, and analyse complete
-  dataset files in its code sandbox;
-- inspect database schemas, run read-only SQL queries, and read or save Data Studio
+- explore a workspace, read dataset descriptions, changelogs and small workspace docs,
+  and analyse complete dataset files in its code sandbox;
+- inspect database schemas, run read-only SQL queries, and read saved Data Studio
   queries;
-- diagnose failing pipelines from run statuses, logs and the pipeline code that ran, or
-  trigger a run;
-- draft or update a workspace homepage or dataset description, after asking for
-  confirmation.
+- diagnose failing pipelines from run statuses, logs and the pipeline code that ran;
+- mint short-lived, guardrailed `hexa` CLI sessions when the client has a shell sandbox.
 
-It does not upload files, publish dataset versions or deploy code. Use the
-[`hexa` CLI](#in-a-terminal-or-coding-agent-the-hexa-cli) for that.
+Direct MCP tools are strictly read-only. All writes, publishing and pipeline runs go
+through the [`hexa` CLI](#in-a-terminal-or-coding-agent-the-hexa-cli) (locally or via
+an approved CLI write session).
 
 ### Setup
 

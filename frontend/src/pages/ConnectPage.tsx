@@ -123,8 +123,10 @@ export function ConnectPage() {
                 >
                   OpenHEXA
                 </a>{" "}
-                → Pipelines → Create → CLI tab) and permission preset for each workspace. You can
-                adjust presets or revoke access anytime on your account page.
+                → Pipelines → Create → CLI tab) and permission level for each workspace. Direct MCP
+                tools are always read-only; this level controls what <code className="text-xs">hexa</code>{" "}
+                CLI sessions may modify. You can adjust levels or revoke access anytime on your
+                account page.
               </CardDescription>
             </CardHeader>
             <CardContent>

@@ -1,20 +1,18 @@
-"""Tools reading datasets, and issuing URLs to read their files."""
+"""Read-only MCP tools for datasets, signed file URLs, database SQL and saved queries."""
 
+import json
 from datetime import datetime
 from typing import Annotated, Any
 from urllib.parse import urlsplit
 
 from mcp.server.mcpserver import MCPServer
-from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, Field, JsonValue
 
-from openhexa.companion import Client, Dataset, DatasetVersion
-from openhexa.companion.server.policy import Capability
-from openhexa.companion.server.tools._access import Access
-from openhexa.companion.server.tools._shared import (
+from openhexa.companion import Client, Dataset, DatasetVersion, QueryResult, SavedQuerySummary
+from openhexa.companion.server.tools import (
     DEFAULT_LIST_LIMIT,
-    DESTRUCTIVE,
     READ_ONLY,
+    Access,
     DatasetArg,
     ListLimitArg,
     VersionArg,
@@ -24,15 +22,27 @@ from openhexa.companion.server.tools._shared import (
     truncation_note,
 )
 
-# Versions listed with a dataset when no limit is given.
+# Dataset limits.
 DEFAULT_VERSION_LIMIT = 10
-# Files listed when no limit is given.
 DEFAULT_FILE_LIMIT = 200
-# URLs returned when no limit is given. Each is about 900 characters long.
 DEFAULT_URL_LIMIT = 50
-# Path of the README returned with a dataset, and the most bytes of it returned.
 README_PATH = "README.md"
 README_MAX_BYTES = 20_000
+
+# SQL query result limits.
+DEFAULT_MAX_ROWS = 100
+MAX_ROWS_LIMIT = 1_000
+MAX_CELL_LENGTH = 500
+MAX_RESULT_LENGTH = 50_000
+CUT_MARKER = "…[cut]"
+
+TableArg = Annotated[
+    str,
+    Field(
+        description="Name of the table, as given by openhexa_list_database_tables or "
+        "openhexa_search."
+    ),
+]
 
 
 class DatasetSummary(BaseModel):
@@ -103,7 +113,59 @@ class FileUrls(BaseModel):
     note: str | None = Field(description="Explains how to get more results, if truncated.")
 
 
+class TableSummary(BaseModel):
+    table: str = Field(description="Name of the table, which identifies it in other tools.")
+    rows: int | None = Field(description="Number of rows, if known.")
+
+
+class TableList(BaseModel):
+    workspace: str = Field(description="Slug of the workspace.")
+    tables: list[TableSummary] = Field(description="Tables of the workspace database, by name.")
+    total_tables: int = Field(description="Number of tables in the database.")
+    note: str | None = Field(description="Explains how to get more results, if truncated.")
+
+
+class ColumnDetails(BaseModel):
+    name: str = Field(description="Name of the column.")
+    type: str = Field(description="PostgreSQL data type.")
+
+
+class TableDetails(TableSummary):
+    workspace: str = Field(description="Slug of the workspace.")
+    columns: list[ColumnDetails] = Field(description="Columns of the table, in order.")
+
+
+class QueryRows(BaseModel):
+    workspace: str = Field(description="Slug of the workspace.")
+    columns: list[str] = Field(description="Names of the columns.")
+    rows: list[list[JsonValue]] = Field(description="Rows, as values in column order.")
+    row_count: int = Field(description="Number of rows returned.")
+    truncated: bool = Field(description="Whether rows or values are missing.")
+    note: str | None = Field(description="Explains what is missing, if truncated.")
+
+
+class SavedQueryItem(BaseModel):
+    query: str = Field(description="Slug identifying the saved query in other tools.")
+    name: str = Field(description="Display name.")
+    description: str = Field(description="What the query is for. Empty if undocumented.")
+    shared: bool = Field(description="Whether every workspace member can see the query.")
+    author: str | None = Field(description="Who created the query.")
+    updated_at: datetime = Field(description="When the query was last changed.")
+
+
+class SavedQueryList(BaseModel):
+    workspace: str = Field(description="Slug of the workspace.")
+    queries: list[SavedQueryItem] = Field(description="Saved queries, most recently updated first.")
+
+
+class SavedQueryDetails(SavedQueryItem):
+    workspace: str = Field(description="Slug of the workspace.")
+    sql: str = Field(description="The SQL of the query.")
+
+
 def register(server: MCPServer, access: Access) -> None:
+    # Datasets.
+
     @server.tool(
         name="openhexa_list_datasets",
         title="List OpenHEXA datasets",
@@ -121,7 +183,7 @@ def register(server: MCPServer, access: Access) -> None:
         items = await access.run(workspace, lambda client: client.datasets.list())
         return DatasetList(
             workspace=workspace,
-            datasets=[_summary(workspace, d) for d in items[:limit]],
+            datasets=[_dataset_summary(workspace, d) for d in items[:limit]],
             total_datasets=len(items),
             note=truncation_note(len(items), limit, "datasets"),
         )
@@ -160,8 +222,16 @@ def register(server: MCPServer, access: Access) -> None:
 
         item, versions, readme, readme_note = await access.run(workspace, read)
         return DatasetWithVersions(
-            **_details(workspace, item).model_dump(),
-            versions=[_version(v) for v in versions[:version_limit]],
+            **_dataset_summary(workspace, item).model_dump(),
+            workspace=workspace,
+            description=item.description,
+            attributes=item.attributes,
+            versions=[
+                VersionSummary(
+                    version=v.name, version_id=v.id, changelog=v.changelog, created_at=v.created_at
+                )
+                for v in versions[:version_limit]
+            ],
             total_versions=len(versions),
             readme=readme,
             note=join_notes(
@@ -257,85 +327,115 @@ def register(server: MCPServer, access: Access) -> None:
             note=truncation_note(total, limit, "files"),
         )
 
+    # Database & saved queries.
 
-def register_writes(server: MCPServer, access: Access) -> None:
     @server.tool(
-        name="openhexa_update_dataset",
-        title="Update an OpenHEXA dataset",
-        annotations=DESTRUCTIVE,
+        name="openhexa_list_database_tables",
+        title="List tables of an OpenHEXA workspace database",
+        annotations=READ_ONLY,
     )
-    async def update_dataset(
-        workspace: WorkspaceArg,
-        dataset: DatasetArg,
-        name: Annotated[
-            str | None,
-            Field(min_length=1, description="New display name. Unchanged if omitted."),
-        ] = None,
-        description: Annotated[
-            str | None,
-            Field(
-                description="New description in Markdown, replacing the whole current one. "
-                "Unchanged if omitted."
-            ),
-        ] = None,
-    ) -> DatasetDetails:
-        """Rename an OpenHEXA dataset or replace its description.
+    async def list_database_tables(
+        workspace: WorkspaceArg, limit: ListLimitArg = DEFAULT_LIST_LIMIT
+    ) -> TableList:
+        """List the tables of an OpenHEXA workspace's PostgreSQL database, with row counts."""
+        items = await access.run(workspace, lambda client: client.database.tables())
+        return TableList(
+            workspace=workspace,
+            tables=[TableSummary(table=t.name, rows=t.rows) for t in items[:limit]],
+            total_tables=len(items),
+            note=truncation_note(len(items), limit, "tables"),
+        )
 
-        The slug, which identifies the dataset in tools, does not change with the name.
+    @server.tool(
+        name="openhexa_get_database_table",
+        title="Get a table of an OpenHEXA workspace database",
+        annotations=READ_ONLY,
+    )
+    async def get_database_table(workspace: WorkspaceArg, table: TableArg) -> TableDetails:
+        """Read the columns, PostgreSQL types and row count of an OpenHEXA database table."""
+        item = await access.run(workspace, lambda client: client.database.table(table))
+        return TableDetails(
+            workspace=workspace,
+            table=item.name,
+            rows=item.rows,
+            columns=[ColumnDetails(name=c.name, type=c.type) for c in item.columns or []],
+        )
+
+    @server.tool(
+        name="openhexa_query_database",
+        title="Query an OpenHEXA workspace database with SQL",
+        annotations=READ_ONLY,
+    )
+    async def query_database(
+        workspace: WorkspaceArg,
+        sql: Annotated[
+            str, Field(min_length=1, description="A single read-only PostgreSQL statement.")
+        ],
+        max_rows: Annotated[
+            int,
+            Field(ge=1, le=MAX_ROWS_LIMIT, description="Maximum number of rows to return."),
+        ] = DEFAULT_MAX_ROWS,
+    ) -> QueryRows:
+        """Run a read-only SQL query on an OpenHEXA workspace's PostgreSQL database.
+
+        Runs one statement with a read-only role and cancels it after 10 seconds. Returns
+        at most max_rows rows and about 50,000 characters; text values longer than 500
+        characters are cut. Rows are lists of values in column order; timestamps are ISO
+        strings and numerics are strings, to keep their precision. truncated is true when
+        rows or values are missing, and note says which. OpenHEXA records every query in
+        its audit log under the user's name.
         """
-        if name is None and description is None:
-            raise ToolError("Give a new name, a new description or both")
-        item = await access.run(
-            workspace,
-            lambda client: client.datasets.update(dataset, name=name, description=description),
-            capability=Capability.DOCS_WRITE,
+        result = await access.run(
+            workspace, lambda client: client.database.query(sql, max_rows=max_rows)
         )
-        return _details(workspace, item)
+        return _query_rows(workspace, result)
 
     @server.tool(
-        name="openhexa_set_dataset_attribute",
-        title="Set an attribute of an OpenHEXA dataset",
-        annotations=DESTRUCTIVE,
+        name="openhexa_list_saved_queries",
+        title="List saved queries of an OpenHEXA workspace",
+        annotations=READ_ONLY,
     )
-    async def set_dataset_attribute(
+    async def list_saved_queries(
         workspace: WorkspaceArg,
-        dataset: DatasetArg,
-        key: Annotated[
-            str, Field(min_length=1, description="Name of the attribute, such as 'source'.")
-        ],
-        value: Annotated[
-            JsonValue, Field(description="Any JSON value, such as text, a number or a list.")
-        ],
-    ) -> DatasetDetails:
-        """Set a custom metadata attribute of an OpenHEXA dataset, replacing any previous value."""
-        item = await access.run(
-            workspace,
-            lambda client: client.datasets.set_attribute(dataset, key, value),
-            capability=Capability.DOCS_WRITE,
-        )
-        return _details(workspace, item)
+        search: Annotated[
+            str | None,
+            Field(description="Only list queries whose name or description contains this text."),
+        ] = None,
+    ) -> SavedQueryList:
+        """List the SQL queries saved in an OpenHEXA workspace's Data Studio, without their SQL.
+
+        Lists the queries shared with the workspace and the user's own private ones,
+        most recently updated first. shared is false for a query only its author sees.
+        """
+        items = await access.run(workspace, lambda client: client.saved_queries.list(search))
+        return SavedQueryList(workspace=workspace, queries=[_saved_query_item(q) for q in items])
 
     @server.tool(
-        name="openhexa_delete_dataset_attribute",
-        title="Delete an attribute of an OpenHEXA dataset",
-        annotations=DESTRUCTIVE,
+        name="openhexa_get_saved_query",
+        title="Get a saved query of an OpenHEXA workspace",
+        annotations=READ_ONLY,
     )
-    async def delete_dataset_attribute(
+    async def get_saved_query(
         workspace: WorkspaceArg,
-        dataset: DatasetArg,
-        key: Annotated[str, Field(description="Name of the attribute to remove.")],
-    ) -> DatasetDetails:
-        """Remove a custom metadata attribute from an OpenHEXA dataset."""
-        item = await access.run(
-            workspace,
-            lambda client: client.datasets.delete_attribute(dataset, key),
-            capability=Capability.DOCS_WRITE,
+        query: Annotated[
+            str,
+            Field(
+                description="Slug of the query, as given by openhexa_list_saved_queries or "
+                "openhexa_search."
+            ),
+        ],
+    ) -> SavedQueryDetails:
+        """Read a saved query of an OpenHEXA workspace, with its SQL.
+
+        openhexa_query_database runs the SQL.
+        """
+        item = await access.run(workspace, lambda client: client.saved_queries.get(query))
+        return SavedQueryDetails(
+            **_saved_query_item(item).model_dump(), workspace=workspace, sql=item.sql
         )
-        return _details(workspace, item)
 
 
 def _readme(client: Client, version: DatasetVersion) -> tuple[str | None, str | None]:
-    """Read the start of the README.md of `version`, if it has one, and a note if it is cut."""
     file = client.datasets.find_file(version, README_PATH)
     if file is None or file.size == 0:
         return None, None
@@ -350,7 +450,6 @@ def _readme(client: Client, version: DatasetVersion) -> tuple[str | None, str | 
 
 
 def _find_version(client: Client, dataset: str, version: str | None) -> DatasetVersion:
-    """Find a version by ID if `version` is one, by name otherwise, or the latest one."""
     if version is None:
         return client.datasets.version(dataset)
     if is_uuid(version):
@@ -358,7 +457,7 @@ def _find_version(client: Client, dataset: str, version: str | None) -> DatasetV
     return client.datasets.version(dataset, version)
 
 
-def _summary(workspace: str, dataset: Dataset) -> DatasetSummary:
+def _dataset_summary(workspace: str, dataset: Dataset) -> DatasetSummary:
     return DatasetSummary(
         dataset=dataset.slug if dataset.workspace == workspace else dataset.reference,
         name=dataset.name,
@@ -367,19 +466,55 @@ def _summary(workspace: str, dataset: Dataset) -> DatasetSummary:
     )
 
 
-def _details(workspace: str, dataset: Dataset) -> DatasetDetails:
-    return DatasetDetails(
-        **_summary(workspace, dataset).model_dump(),
+def _query_rows(workspace: str, result: QueryResult) -> QueryRows:
+    cut_values = False
+    rows: list[list[Any]] = []
+    length = 0
+    for row in result.rows:
+        fitted = [
+            value[:MAX_CELL_LENGTH] + CUT_MARKER
+            if isinstance(value, str) and len(value) > MAX_CELL_LENGTH
+            else value
+            for value in row
+        ]
+        cut_values = cut_values or fitted != row
+        length += len(json.dumps(fitted, ensure_ascii=False))
+        if length > MAX_RESULT_LENGTH:
+            break
+        rows.append(fitted)
+    dropped = len(rows) < len(result.rows)
+    notes = []
+    if dropped:
+        notes.append(
+            f"Showing {len(rows)} of the {len(result.rows)} rows returned: the result was too "
+            "large. Selecting fewer columns or rows, or aggregating, returns the rest."
+        )
+    if result.truncated:
+        notes.append(
+            "The query has more rows than returned, so this result is incomplete. Aggregating "
+            "in SQL or a higher max_rows returns more."
+        )
+    if cut_values:
+        notes.append(
+            f"Text values longer than {MAX_CELL_LENGTH} characters were cut and end with "
+            f"'{CUT_MARKER}'. Selecting a substring reads the rest."
+        )
+    return QueryRows(
         workspace=workspace,
-        description=dataset.description,
-        attributes=dataset.attributes,
+        columns=result.columns,
+        rows=rows,
+        row_count=len(rows),
+        truncated=dropped or result.truncated or cut_values,
+        note=join_notes(*notes),
     )
 
 
-def _version(version: DatasetVersion) -> VersionSummary:
-    return VersionSummary(
-        version=version.name,
-        version_id=version.id,
-        changelog=version.changelog,
-        created_at=version.created_at,
+def _saved_query_item(query: SavedQuerySummary) -> SavedQueryItem:
+    return SavedQueryItem(
+        query=query.slug,
+        name=query.name,
+        description=query.description,
+        shared=query.shared,
+        author=query.author,
+        updated_at=query.updated_at,
     )

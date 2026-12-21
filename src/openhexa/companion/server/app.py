@@ -1,4 +1,4 @@
-"""Assembles the companion's ASGI application: OAuth, pages and MCP."""
+"""Assembles the companion's ASGI application: OAuth, MCP, GraphQL proxy and web UI."""
 
 from importlib.metadata import version
 
@@ -21,18 +21,18 @@ from openhexa.companion.server.tools import Access, register_tools
 # Orientation for clients that show it. Some drop it or show only its first line, which
 # therefore stands alone; tool descriptions repeat every fact a tool needs.
 INSTRUCTIONS = """\
-OpenHEXA Companion gives access to OpenHEXA workspaces: datasets, database, pipelines \
-and webapps.
+OpenHEXA Companion gives access to OpenHEXA workspaces: datasets, files, database, \
+pipelines and webapps.
 
 OpenHEXA is a data platform. A workspace has datasets (versioned collections of \
-files; a version doesn't change once a newer one exists), a PostgreSQL database with \
-saved queries, pipelines (with versions and runs) and webapps. Start with \
+files; a version doesn't change once a newer one exists), workspace files, a PostgreSQL \
+database with saved queries, pipelines (with versions and runs) and webapps. Start with \
 openhexa_list_workspaces.
 
-If you have a shell sandbox, prefer running the `hexa` CLI against a temporary session \
-from openhexa_create_cli_session (and openhexa_request_cli_write_session when a task \
-needs to publish datasets, upload files or publish webapps). Otherwise use openhexa_search \
-and the other openhexa_* tools directly. Ask the user before any write.
+Direct openhexa_* MCP tools are strictly read-only. If you have a shell sandbox, prefer \
+running the `hexa` CLI against a temporary session from openhexa_create_cli_session \
+(and openhexa_request_cli_write_session when a task needs to write, publish datasets or \
+webapps, or run/deploy pipelines). Ask the user before requesting a write session.
 
 Skills (version {version}) for `openhexa-cli` and `openhexa-mcp`: {url}. If the matching \
 skill is not installed, tell the user once.\

@@ -1,15 +1,16 @@
-"""Configuration of the companion service, read from the environment."""
+"""Server deployment settings and the three ordered workspace permission levels."""
 
 import base64
 import hmac
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from enum import StrEnum
 from pathlib import Path
 from typing import Self
 from urllib.parse import urlsplit
 
-# Where users download the openhexa-mcp skill, released with the MCP server.
+# Where users download the openhexa-mcp and openhexa-cli skills.
 SKILL_URL = "https://github.com/yannforget/openhexa-companion/releases/latest"
 # Minimum length of `COMPANION_SECRET_KEY`, in characters.
 MIN_SECRET_KEY_LENGTH = 32
@@ -80,13 +81,91 @@ class Config:
     def derive_key(self, purpose: str) -> bytes:
         """Derive a 32-byte key for `purpose` from the secret key.
 
-        Separate keys keep one use, such as signing file URLs, from forging another.
+        Separate keys keep one use, such as signing session cookies, from forging another.
         """
         return hmac.digest(self.secret_key.encode(), f"companion:{purpose}".encode(), "sha256")
 
     def fernet_key(self) -> bytes:
         """The key encrypting stored OpenHEXA tokens, in the format Fernet expects."""
         return base64.urlsafe_b64encode(self.derive_key("fernet"))
+
+
+class Level(StrEnum):
+    """Ordered permission ceiling for CLI sessions on a workspace (`read_only < builder < full`).
+
+    Direct MCP tools are always read-only; this level controls what `hexa` CLI sessions
+    are allowed to do through the guardrailed `/graphql/` proxy.
+    """
+
+    READ_ONLY = "read_only"
+    BUILDER = "builder"
+    FULL = "full"
+
+    def __lt__(self, other: object) -> bool:
+        if not isinstance(other, Level):
+            return NotImplemented
+        return _LEVEL_RANK[self] < _LEVEL_RANK[other]
+
+    def __le__(self, other: object) -> bool:
+        if not isinstance(other, Level):
+            return NotImplemented
+        return _LEVEL_RANK[self] <= _LEVEL_RANK[other]
+
+    def __gt__(self, other: object) -> bool:
+        if not isinstance(other, Level):
+            return NotImplemented
+        return _LEVEL_RANK[self] > _LEVEL_RANK[other]
+
+    def __ge__(self, other: object) -> bool:
+        if not isinstance(other, Level):
+            return NotImplemented
+        return _LEVEL_RANK[self] >= _LEVEL_RANK[other]
+
+
+_LEVEL_RANK: dict[Level, int] = {
+    Level.READ_ONLY: 0,
+    Level.BUILDER: 1,
+    Level.FULL: 2,
+}
+
+
+@dataclass(frozen=True)
+class PresetInfo:
+    """Display metadata for a workspace permission level shown on `/connect` and `/account`."""
+
+    id: Level
+    label: str
+    description: str
+
+
+PRESETS: tuple[PresetInfo, ...] = (
+    PresetInfo(
+        id=Level.READ_ONLY,
+        label="Read-only",
+        description=(
+            "Read datasets, files, database tables, SQL queries, pipelines and webapps. "
+            "No changes to the workspace."
+        ),
+    ),
+    PresetInfo(
+        id=Level.BUILDER,
+        label="Builder",
+        description=(
+            "Direct MCP stays read-only. CLI sessions can edit docs and saved queries, "
+            "publish datasets, upload private files and publish private webapps."
+        ),
+    ),
+    PresetInfo(
+        id=Level.FULL,
+        label="Full",
+        description=(
+            "Everything in Builder, plus CLI sessions can run and deploy pipelines, delete "
+            "items and publish public webapps or files. Secrets always stay hidden."
+        ),
+    ),
+)
+
+DEFAULT_LEVEL = Level.BUILDER
 
 
 def _check_url(name: str, url: str) -> str:

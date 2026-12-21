@@ -46,8 +46,9 @@ export function ClientsCard({
       <CardHeader>
         <CardTitle>Connected AI clients</CardTitle>
         <CardDescription>
-          Choose the permission preset each client may use per workspace. Changes apply immediately,
-          including to active CLI sessions.
+          Direct MCP tools are always read-only. Choose the permission level each client may use for{" "}
+          <code className="text-xs">hexa</code> CLI sessions per workspace. Changes apply
+          immediately, including to active CLI sessions.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">

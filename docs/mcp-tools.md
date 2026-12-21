@@ -7,6 +7,7 @@ Every tool of the MCP server, with the description AI clients see. Tools marked
 access works.
 
 - [Workspaces](#workspaces)
+- [Files](#files)
 - [CLI sessions](#cli sessions)
 - [Datasets](#datasets)
 - [Database](#database)
@@ -30,9 +31,9 @@ Read an OpenHEXA workspace: its name, Docker image and homepage.
 
 The homepage is Markdown written by workspace members, often describing the
 workspace's purpose, data sources and conventions; it is empty if they wrote
-none. Workspace files referenced in the homepage (such as docs/index.md) are
-read with `hexa files` using openhexa_create_cli_session. docker_image is null
-when pipelines and notebooks use the default image.
+none. Text files referenced in the homepage (such as docs/index.md) can be read
+with openhexa_read_file, or with `hexa files` in a shell sandbox. docker_image
+is null when pipelines and notebooks use the default image.
 
 - `workspace` (string, required): Slug of the OpenHEXA workspace, as listed by openhexa_list_workspaces.
 
@@ -56,15 +57,31 @@ not returned.
 - `types` (list of `dataset` | `pipeline` | `webapp` | `query` | `table`, optional): Restricts the search to these types. Defaults to every type.
 - `limit` (integer (1-100), default `20`): Maximum number of hits.
 
-**`openhexa_update_workspace_homepage`** (**write**)
+## Files
 
-Replace the whole homepage of an OpenHEXA workspace with new Markdown.
+**`openhexa_list_files`**
 
-The previous content is overwritten, not merged, and OpenHEXA keeps no history of
-it. Only workspace editors and admins may change the homepage.
+List files and directories in an OpenHEXA workspace's file storage.
+
+Lists one directory level at a time (not recursive); directory paths end with
+'/'. Use openhexa_read_file to read small text files such as docs/index.md, or
+`hexa files` in a shell sandbox for bulk downloads or binary files.
 
 - `workspace` (string, required): Slug of the OpenHEXA workspace, as listed by openhexa_list_workspaces.
-- `homepage` (string, required): The complete new homepage, in Markdown.
+- `directory` (string, default `""`): Directory path to list, such as 'docs'. Root directory if empty.
+- `limit` (integer (≥ 1), default `200`): Maximum number of entries to return.
+
+**`openhexa_read_file`**
+
+Read a small UTF-8 text file from an OpenHEXA workspace's file storage.
+
+Intended for workspace documentation, scripts, configs and small text files up
+to 50 KB. Refuses binary files; use `hexa files download` in a shell sandbox to
+inspect large or binary files.
+
+- `workspace` (string, required): Slug of the OpenHEXA workspace, as listed by openhexa_list_workspaces.
+- `path` (string, required): Path of the file in workspace storage, such as 'docs/index.md'.
+- `max_bytes` (integer (1-50000), default `50000`): Maximum number of bytes to read from the start of the file.
 
 ## CLI sessions
 
@@ -86,13 +103,15 @@ the shell rather than committing them to `.env` or webapp builds.
 
 Mint a short-lived write-enabled session for `hexa` after user approval.
 
-Every requested capability must be allowed by the workspace's permission preset
-on the account page. The token is valid for 2 hours, pinned to `workspace`, and
-can be revoked immediately on the account page.
+The requested level must not exceed the workspace's permission preset on the
+account page. Defaults to 'builder' so routine publishes stay below 'full'
+unless pipeline runs, deploys, deletes or public publishing are explicitly
+needed. The token is valid for 2 hours, pinned to `workspace`, and can be
+revoked immediately on the account page.
 
 - `workspace` (string, required): Slug of the OpenHEXA workspace, as listed by openhexa_list_workspaces.
-- `capabilities` (list of `docs_write` | `data_publish` | `webapp_publish` | `pipeline_run` | `pipeline_deploy` | `delete` | `public_publish`, required): Write capabilities needed for this task, such as ['data_publish'] or ['webapp_publish']. Always includes 'read'.
 - `reason` (string, required): Short description of the changes to be made, shown to the user.
+- `level` (`builder` | `full`, default `"builder"`): Permission level needed: 'builder' for editing docs/queries, publishing datasets, uploading private files and publishing private webapps; 'full' for running/deploying pipelines, deletes or publishing public items.
 
 ## Datasets
 
@@ -148,34 +167,6 @@ storage; storage then answers HTTP 400 or 403, and this tool issues new ones.
 - `paths` (list of string, optional): Paths of the files, as listed by openhexa_list_dataset_files. All files if omitted.
 - `limit` (integer (≥ 1), default `50`): Maximum number of URLs to return.
 
-**`openhexa_update_dataset`** (**write**)
-
-Rename an OpenHEXA dataset or replace its description.
-
-The slug, which identifies the dataset in tools, does not change with the name.
-
-- `workspace` (string, required): Slug of the OpenHEXA workspace, as listed by openhexa_list_workspaces.
-- `dataset` (string, required): The dataset, as given by openhexa_list_datasets or openhexa_search: its slug, or 'workspace/slug' for a dataset shared from another workspace.
-- `name` (string, optional): New display name. Unchanged if omitted.
-- `description` (string, optional): New description in Markdown, replacing the whole current one. Unchanged if omitted.
-
-**`openhexa_set_dataset_attribute`** (**write**)
-
-Set a custom metadata attribute of an OpenHEXA dataset, replacing any previous value.
-
-- `workspace` (string, required): Slug of the OpenHEXA workspace, as listed by openhexa_list_workspaces.
-- `dataset` (string, required): The dataset, as given by openhexa_list_datasets or openhexa_search: its slug, or 'workspace/slug' for a dataset shared from another workspace.
-- `key` (string, required): Name of the attribute, such as 'source'.
-- `value` (JSON, required): Any JSON value, such as text, a number or a list.
-
-**`openhexa_delete_dataset_attribute`** (**write**)
-
-Remove a custom metadata attribute from an OpenHEXA dataset.
-
-- `workspace` (string, required): Slug of the OpenHEXA workspace, as listed by openhexa_list_workspaces.
-- `dataset` (string, required): The dataset, as given by openhexa_list_datasets or openhexa_search: its slug, or 'workspace/slug' for a dataset shared from another workspace.
-- `key` (string, required): Name of the attribute to remove.
-
 ## Database
 
 **`openhexa_list_database_tables`**
@@ -226,19 +217,6 @@ openhexa_query_database runs the SQL.
 - `workspace` (string, required): Slug of the OpenHEXA workspace, as listed by openhexa_list_workspaces.
 - `query` (string, required): Slug of the query, as given by openhexa_list_saved_queries or openhexa_search.
 
-**`openhexa_create_saved_query`** (**write**)
-
-Save a SQL query in an OpenHEXA workspace's Data Studio.
-
-OpenHEXA saves the SQL without checking or running it. Each call saves a new
-query, even with the same name.
-
-- `workspace` (string, required): Slug of the OpenHEXA workspace, as listed by openhexa_list_workspaces.
-- `name` (string, required): Display name.
-- `sql` (string, required): A single read-only PostgreSQL statement.
-- `description` (string, optional): What the query is for and how to read its result.
-- `shared` (boolean, default `false`): Whether every workspace member can see the query. By default only its author can.
-
 ## Pipelines
 
 **`openhexa_list_pipelines`**
@@ -260,8 +238,8 @@ Read an OpenHEXA pipeline: a version with its parameters, and its versions.
 
 selected_version is the requested version, the latest by default, or null if
 none was deployed. It lists the parameters, whose code is the key that
-openhexa_start_pipeline_run takes, and configured_values, the values configured
-in OpenHEXA that runs use when they give none, before the parameter's default.
+`hexa pipelines run` takes, and configured_values, the values configured in
+OpenHEXA that runs use when they give none, before the parameter's default.
 timeout is in seconds, null for OpenHEXA's default. Values of secret parameters
 are masked as '\<secret>'. A version's code and parameters do not change once
 deployed; versions are listed newest first.
@@ -332,28 +310,6 @@ source is too long to return at once.
 - `pipeline` (string, required): Code of the pipeline, as given by openhexa_list_pipelines or openhexa_search.
 - `version` (string, optional): Version label, name or ID, such as 'v3'. Defaults to the latest version.
 - `path` (string, optional): Path of one file to read. Defaults to every file, with their content if the source is small enough.
-
-**`openhexa_start_pipeline_run`** (**write**)
-
-Start a run of an OpenHEXA pipeline and return its ID and initial status.
-
-Returns once OpenHEXA has queued the run, without waiting for it to finish. The
-run continues in OpenHEXA; openhexa_get_pipeline_run reads its status, messages
-and outputs. Values of secret parameters are masked as '\<secret>'.
-
-- `workspace` (string, required): Slug of the OpenHEXA workspace, as listed by openhexa_list_workspaces.
-- `pipeline` (string, required): Code of the pipeline, as given by openhexa_list_pipelines or openhexa_search.
-- `version` (string, optional): Version label, name or ID, such as 'v3'. Defaults to the latest version.
-- `parameters` (object, optional): Parameter values by parameter code, as listed by openhexa_get_pipeline. Parameters without a value use the value configured in OpenHEXA, then their default.
-
-**`openhexa_stop_pipeline_run`** (**write**)
-
-Stop a queued or running OpenHEXA pipeline run.
-
-OpenHEXA marks the run 'terminating', then 'stopped' once the process has ended.
-
-- `workspace` (string, required): Slug of the OpenHEXA workspace, as listed by openhexa_list_workspaces.
-- `run` (string, required): ID of the pipeline run, as listed by openhexa_list_pipeline_runs.
 
 ## Webapps
 
