@@ -109,7 +109,7 @@ def show(client: LazyClient, webapp: str, as_json: bool) -> None:
 @click.argument("webapp")
 @click.option(
     "--version",
-    help="ID of a version, as shown by `hexa webapps versions list`. Defaults to the one "
+    help="ID of a version, as shown by `hexa webapps versions`. Defaults to the one "
     "the webapp serves.",
 )
 @click.option(
@@ -245,12 +245,7 @@ def delete(client: LazyClient, webapp: str, yes: bool, as_json: bool) -> None:
         print_json(item)
 
 
-@webapps.group()
-def versions() -> None:
-    """List the versions of a static webapp."""
-
-
-@versions.command("list")
+@webapps.command("versions")
 @click.argument("webapp")
 @limit_option("versions", default=20)
 @json_option

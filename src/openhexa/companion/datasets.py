@@ -674,39 +674,6 @@ class Datasets:
         )
         return Dataset.model_validate(result["dataset"])
 
-    def update_version(
-        self,
-        version: DatasetVersion,
-        *,
-        name: str | None = None,
-        changelog: str | None = None,
-    ) -> DatasetVersion:
-        """Rename a dataset version or change its changelog; `None` leaves a field unchanged.
-
-        Raises:
-            NotFoundError: The version no longer exists.
-            PermissionDeniedError: The token may not update the dataset.
-        """
-        changes = {"name": name, "changelog": changelog}
-        dataset = self._reference(version.workspace, version.dataset)
-        result = self._transport.mutate(
-            "updateDatasetVersion",
-            {
-                "versionId": version.id,
-                **{key: value for key, value in changes.items() if value is not None},
-            },
-            f"version {{ {VERSION_FIELDS} }}",
-            action=f"update version '{version.name}' of dataset '{dataset}' in workspace "
-            f"'{self._workspace}'",
-            reasons={"PERMISSION_DENIED": "the token may not update this dataset"},
-        )
-        return version.model_copy(
-            update={
-                "name": result["version"]["name"],
-                "changelog": result["version"]["changelog"] or None,
-            }
-        )
-
     def delete_version(self, version: DatasetVersion) -> None:
         """Delete a dataset version and its files.
 

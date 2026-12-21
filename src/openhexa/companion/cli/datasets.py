@@ -89,7 +89,7 @@ def show(client: LazyClient, dataset: str, as_json: bool) -> None:
     if len(versions) > SHOWN_VERSIONS:
         note(
             f"Showing the {SHOWN_VERSIONS} newest versions; list them all with "
-            f"`hexa datasets versions list {dataset}`"
+            f"`hexa datasets versions {dataset}`"
         )
     versions = versions[:SHOWN_VERSIONS]
     if as_json:
@@ -341,6 +341,21 @@ def publish(
 @dataset_argument
 @click.option("--name", help="New name of the dataset. Its slug does not change.")
 @description_option
+@click.option(
+    "--set-attr",
+    "set_attrs",
+    multiple=True,
+    metavar="KEY=VALUE",
+    help="Set a custom attribute. VALUE is read as JSON if it can be (2025, true, "
+    '["COD","SEN"]), as text otherwise. Repeat for several.',
+)
+@click.option(
+    "--delete-attr",
+    "delete_attrs",
+    multiple=True,
+    metavar="KEY",
+    help="Remove a custom attribute. Repeat for several.",
+)
 @json_option
 @pass_client
 def update(
@@ -349,16 +364,35 @@ def update(
     dataset: str,
     name: str | None,
     description: str | None,
+    set_attrs: tuple[str, ...],
+    delete_attrs: tuple[str, ...],
     as_json: bool,
 ) -> None:
-    """Change the name or description of a dataset.
+    """Change the name, description or custom attributes of a dataset.
 
-    Use `hexa datasets versions update` to change a version. With --json, prints the
-    dataset.
+    With --json, prints the dataset.
     """
-    if name is None and description is None:
-        raise click.UsageError("Give --name or --description")
-    item = client.get().datasets.update(dataset, name=name, description=description)
+    if name is None and description is None and not set_attrs and not delete_attrs:
+        raise click.UsageError("Give --name, --description, --set-attr or --delete-attr")
+    parsed_attrs: list[tuple[str, Any]] = []
+    for entry in set_attrs:
+        key, sep, raw = entry.partition("=")
+        if not sep or not key:
+            raise click.BadParameter(f"Expected KEY=VALUE, got '{entry}'", param_hint="--set-attr")
+        try:
+            value = json.loads(raw)
+        except json.JSONDecodeError:
+            value = raw
+        parsed_attrs.append((key, value))
+    library = client.get()
+    item = None
+    if name is not None or description is not None:
+        item = library.datasets.update(dataset, name=name, description=description)
+    for key, value in parsed_attrs:
+        item = library.datasets.set_attribute(dataset, key, value)
+    for key in delete_attrs:
+        item = library.datasets.delete_attribute(dataset, key)
+    assert item is not None
     note(f"Updated dataset {item.reference}")
     if as_json:
         print_json(item)
@@ -366,16 +400,35 @@ def update(
 
 @datasets.command()
 @dataset_argument
+@click.option(
+    "--version",
+    "version_name",
+    help="Delete only this version and its files instead of the whole dataset.",
+)
 @yes_option
 @json_option
 @pass_client
-def delete(client: LazyClient, dataset: str, yes: bool, as_json: bool) -> None:
-    """Delete a dataset with all its versions and files.
+def delete(
+    client: LazyClient, dataset: str, version_name: str | None, yes: bool, as_json: bool
+) -> None:
+    """Delete a dataset, or a single version with --version.
 
-    Use `hexa datasets versions delete` to delete a single version. With --json, prints
-    the dataset.
+    Deleting the latest version makes the previous one the latest. With --json, prints
+    the deleted dataset or version.
     """
     library = client.get()
+    if version_name is not None:
+        version = library.datasets.get_version(dataset, version_name)
+        count = len(library.datasets.list_files(version))
+        confirm(
+            f"Delete version '{version.name}' of dataset '{dataset}' and its {count} file(s)",
+            yes=yes,
+        )
+        library.datasets.delete_version(version)
+        note(f"Deleted version {version.name} of dataset {dataset}")
+        if as_json:
+            print_json(version)
+        return
     item = library.datasets.get(dataset)
     count = len(library.datasets.list_versions(dataset))
     confirm(f"Delete dataset '{item.reference}' and its {count} version(s)", yes=yes)
@@ -385,15 +438,7 @@ def delete(client: LazyClient, dataset: str, yes: bool, as_json: bool) -> None:
         print_json(item)
 
 
-@datasets.group()
-def versions() -> None:
-    """List, rename and delete the versions of a dataset.
-
-    VERSION is the name of a version, as shown by `hexa datasets versions list`.
-    """
-
-
-@versions.command("list")
+@datasets.command("versions")
 @dataset_argument
 @limit_option("versions", default=20)
 @json_option
@@ -409,110 +454,6 @@ def list_versions(client: LazyClient, dataset: str, limit: int, as_json: bool) -
         print_json(items)
         return
     _print_versions(items)
-
-
-@versions.command("update")
-@dataset_argument
-@click.argument("version_name", metavar="VERSION")
-@click.option("--name", help="New name of the version.")
-@click.option("-m", "--message", help="New description of what changed in the version.")
-@json_option
-@pass_client
-def update_version(
-    client: LazyClient,
-    *,
-    dataset: str,
-    version_name: str,
-    name: str | None,
-    message: str | None,
-    as_json: bool,
-) -> None:
-    """Rename a version of a dataset or change its message.
-
-    With --json, prints the version.
-    """
-    if name is None and message is None:
-        raise click.UsageError("Give --name or --message")
-    library = client.get()
-    version = library.datasets.get_version(dataset, version_name)
-    result = library.datasets.update_version(version, name=name, changelog=message)
-    note(f"Updated version {result.name} of dataset {dataset}")
-    if as_json:
-        print_json(result)
-
-
-@versions.command("delete")
-@dataset_argument
-@click.argument("version_name", metavar="VERSION")
-@yes_option
-@json_option
-@pass_client
-def delete_version(
-    client: LazyClient, dataset: str, version_name: str, yes: bool, as_json: bool
-) -> None:
-    """Delete a version of a dataset and its files.
-
-    Deleting the latest version makes the previous one the latest. With --json, prints
-    the version.
-    """
-    library = client.get()
-    version = library.datasets.get_version(dataset, version_name)
-    count = len(library.datasets.list_files(version))
-    confirm(
-        f"Delete version '{version.name}' of dataset '{dataset}' and its {count} file(s)",
-        yes=yes,
-    )
-    library.datasets.delete_version(version)
-    note(f"Deleted version {version.name} of dataset {dataset}")
-    if as_json:
-        print_json(version)
-
-
-@datasets.group()
-def attributes() -> None:
-    """Set or delete the custom attributes of a dataset.
-
-    Attributes are key/value metadata, such as source=DHIS2 or year=2025. `hexa
-    datasets show` lists them.
-    """
-
-
-@attributes.command("set")
-@dataset_argument
-@click.argument("key")
-@click.argument("value")
-@json_option
-@pass_client
-def set_attribute(client: LazyClient, dataset: str, key: str, value: str, as_json: bool) -> None:
-    """Set the attribute KEY of a dataset to VALUE, replacing any previous value.
-
-    VALUE is read as JSON if it can be (2025, true, ["COD","SEN"]), as text otherwise.
-    With --json, prints the dataset.
-    """
-    try:
-        parsed = json.loads(value)
-    except json.JSONDecodeError:
-        parsed = value
-    item = client.get().datasets.set_attribute(dataset, key, parsed)
-    note(f"Set {key}={json.dumps(parsed, ensure_ascii=False)} on {item.reference}")
-    if as_json:
-        print_json(item)
-
-
-@attributes.command("delete")
-@dataset_argument
-@click.argument("key")
-@json_option
-@pass_client
-def delete_attribute(client: LazyClient, dataset: str, key: str, as_json: bool) -> None:
-    """Remove the attribute KEY of a dataset.
-
-    With --json, prints the dataset.
-    """
-    item = client.get().datasets.delete_attribute(dataset, key)
-    note(f"Removed {key} from {item.reference}")
-    if as_json:
-        print_json(item)
 
 
 def _publish(

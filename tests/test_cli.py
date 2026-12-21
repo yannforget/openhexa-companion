@@ -345,6 +345,53 @@ def test_pipelines_update_sets_defaults_before_schedule(fake_openhexa: FakeOpenH
     ]
 
 
+def test_datasets_update_sets_and_deletes_attributes(fake_openhexa: FakeOpenHexa):
+    calls: list[tuple[str, dict[str, Any]]] = []
+    dataset = {
+        "id": "d1",
+        "targetId": "t1",
+        "slug": "cases",
+        "name": "Cases",
+        "description": "",
+        "workspace": {"slug": "ws"},
+        "latestVersion": None,
+        "attributes": [{"key": "obsolete", "value": "old", "system": False}],
+    }
+
+    def handler(body: dict[str, Any]) -> dict[str, Any]:
+        for op in ("updateDataset(", "setMetadataAttribute(", "deleteMetadataAttribute("):
+            if op in body["query"]:
+                name = op[:-1]
+                calls.append((name, body["variables"]["input"]))
+                if name == "updateDataset":
+                    return {"updateDataset": {"success": True, "errors": [], "dataset": dataset}}
+                return {name: {"success": True, "errors": []}}
+        return {"datasetLinkBySlug": {"dataset": dataset}}
+
+    fake_openhexa(handler)
+    result = _invoke(
+        "datasets",
+        "update",
+        "cases",
+        "-d",
+        "Updated",
+        "--set-attr",
+        "year=2026",
+        "--set-attr",
+        "source=DHIS2",
+        "--delete-attr",
+        "obsolete",
+        "--json",
+    )
+    assert result.exit_code == 0, result.output
+    assert calls == [
+        ("updateDataset", {"datasetId": "d1", "description": "Updated"}),
+        ("setMetadataAttribute", {"targetId": "t1", "key": "year", "value": 2026}),
+        ("setMetadataAttribute", {"targetId": "t1", "key": "source", "value": "DHIS2"}),
+        ("deleteMetadataAttribute", {"targetId": "t1", "key": "obsolete"}),
+    ]
+
+
 def test_webapps_download_reports_oversized_skipped_files(
     fake_openhexa: FakeOpenHexa, tmp_path: Path
 ):
@@ -423,4 +470,4 @@ def test_list_datasets_and_save_query(saved_query_slugs: list[str]):
     saved_query_slugs.append(slug)
 
     assert slug in _invoke(*env, "search", "-t", "query", name).stdout
-    assert _invoke(*env, "queries", "sql", slug).stdout == "select 1 as one\n"
+    assert "select 1 as one" in _invoke(*env, "queries", "show", slug).stdout

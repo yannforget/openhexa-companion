@@ -153,7 +153,7 @@ to copy passwords):
 
 ```bash
 hexa database tables
-hexa queries sql monthly-cases > monthly_cases.sql
+hexa queries show monthly-cases
 hexa database exec -- psql -c "select district, sum(cases) from cases group by 1"
 ```
 

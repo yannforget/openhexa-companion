@@ -55,22 +55,6 @@ def show(client: LazyClient, as_json: bool) -> None:
 
 
 @workspace.command()
-@json_option
-@pass_client
-def homepage(client: LazyClient, as_json: bool) -> None:
-    """Print the workspace homepage, in Markdown.
-
-    Change it with `hexa workspace update --homepage`. With --json, prints the
-    workspace, whose `description` is the homepage.
-    """
-    info = client.get().get_workspace()
-    if as_json:
-        print_json(info)
-        return
-    click.echo(info.description, nl=False)
-
-
-@workspace.command()
 @click.option(
     "--homepage",
     "source",

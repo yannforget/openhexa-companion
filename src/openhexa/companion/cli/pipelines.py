@@ -349,15 +349,30 @@ def update(
 
 @pipelines.command()
 @click.argument("pipeline")
+@click.option(
+    "--version",
+    "version_name",
+    help="Delete only this version and its runs instead of the whole pipeline.",
+)
 @yes_option
 @json_option
 @pass_client
-def delete(client: LazyClient, pipeline: str, yes: bool, as_json: bool) -> None:
-    """Delete a pipeline with its versions and runs.
+def delete(
+    client: LazyClient, pipeline: str, version_name: str | None, yes: bool, as_json: bool
+) -> None:
+    """Delete a pipeline, or a single version with --version.
 
-    With --json, prints the pipeline.
+    With --json, prints the deleted pipeline or version.
     """
     library = client.get()
+    if version_name is not None:
+        version = library.pipelines.get_version(pipeline, version_name)
+        confirm(f"Delete version '{version.label}' of pipeline '{pipeline}' and its runs", yes=yes)
+        library.pipelines.delete_version(version)
+        note(f"Deleted version {version.label} of pipeline {pipeline}")
+        if as_json:
+            print_json(version)
+        return
     item = library.pipelines.get(pipeline)
     count = len(library.pipelines.list_versions(pipeline))
     confirm(f"Delete pipeline '{item.code}' and its {count} version(s) and runs", yes=yes)
@@ -367,12 +382,7 @@ def delete(client: LazyClient, pipeline: str, yes: bool, as_json: bool) -> None:
         print_json(item)
 
 
-@pipelines.group()
-def versions() -> None:
-    """List and delete the versions of a pipeline."""
-
-
-@versions.command("list")
+@pipelines.command("versions")
 @click.argument("pipeline")
 @limit_option("versions", default=20)
 @json_option
@@ -391,25 +401,6 @@ def list_versions(client: LazyClient, pipeline: str, limit: int, as_json: bool) 
         [(v.label, format_time(v.created_at), v.description or "") for v in items],
         ("version", "deployed", "message"),
     )
-
-
-@versions.command("delete")
-@click.argument("pipeline")
-@click.argument("version_name", metavar="VERSION")
-@yes_option
-@json_option
-@pass_client
-def delete_version(
-    client: LazyClient, pipeline: str, version_name: str, yes: bool, as_json: bool
-) -> None:
-    """Delete a version of a pipeline with its runs."""
-    library = client.get()
-    version = library.pipelines.get_version(pipeline, version_name)
-    confirm(f"Delete version '{version.label}' of pipeline '{pipeline}' and its runs", yes=yes)
-    library.pipelines.delete_version(version)
-    note(f"Deleted version {version.label} of pipeline {pipeline}")
-    if as_json:
-        print_json(version)
 
 
 @click.group()

@@ -178,72 +178,30 @@ With --json, prints the version with its `files`.
 
 **`hexa datasets update DATASET`**
 
-Change the name or description of a dataset.
+Change the name, description or custom attributes of a dataset.
 
-Use `hexa datasets versions update` to change a version. With --json, prints the
-dataset.
+With --json, prints the dataset.
 
 - `--name TEXT`: New name of the dataset. Its slug does not change.
 - `-d, --description TEXT`: Description of the dataset, in Markdown.
+- `--set-attr KEY=VALUE`: Set a custom attribute. VALUE is read as JSON if it can be (2025, true, ["COD","SEN"]), as text otherwise. Repeat for several.
+- `--delete-attr KEY`: Remove a custom attribute. Repeat for several.
 
 **`hexa datasets delete DATASET`**
 
-Delete a dataset with all its versions and files.
+Delete a dataset, or a single version with --version.
 
-Use `hexa datasets versions delete` to delete a single version. With --json, prints
-the dataset.
+Deleting the latest version makes the previous one the latest. With --json, prints
+the deleted dataset or version.
 
+- `--version TEXT`: Delete only this version and its files instead of the whole dataset.
 - `-y, --yes`: Do not ask for confirmation.
 
-### `hexa datasets versions`
-
-List, rename and delete the versions of a dataset.
-
-VERSION is the name of a version, as shown by `hexa datasets versions list`.
-
-**`hexa datasets versions list DATASET`**
+**`hexa datasets versions DATASET`**
 
 List the versions of a dataset, newest first.
 
 - `-n, --limit INTEGER RANGE`: Maximum number of versions to show. [default: 20; x>=1]
-
-**`hexa datasets versions update DATASET VERSION`**
-
-Rename a version of a dataset or change its message.
-
-With --json, prints the version.
-
-- `--name TEXT`: New name of the version.
-- `-m, --message TEXT`: New description of what changed in the version.
-
-**`hexa datasets versions delete DATASET VERSION`**
-
-Delete a version of a dataset and its files.
-
-Deleting the latest version makes the previous one the latest. With --json, prints
-the version.
-
-- `-y, --yes`: Do not ask for confirmation.
-
-### `hexa datasets attributes`
-
-Set or delete the custom attributes of a dataset.
-
-Attributes are key/value metadata, such as source=DHIS2 or year=2025. `hexa
-datasets show` lists them.
-
-**`hexa datasets attributes set DATASET KEY VALUE`**
-
-Set the attribute KEY of a dataset to VALUE, replacing any previous value.
-
-VALUE is read as JSON if it can be (2025, true, ["COD","SEN"]), as text otherwise.
-With --json, prints the dataset.
-
-**`hexa datasets attributes delete DATASET KEY`**
-
-Remove the attribute KEY of a dataset.
-
-With --json, prints the dataset.
 
 ## `hexa files`
 
@@ -414,34 +372,24 @@ Change the name, description, schedule or default parameter values of PIPELINE.
 
 **`hexa pipelines delete PIPELINE`**
 
-Delete a pipeline with its versions and runs.
+Delete a pipeline, or a single version with --version.
 
-With --json, prints the pipeline.
+With --json, prints the deleted pipeline or version.
 
+- `--version TEXT`: Delete only this version and its runs instead of the whole pipeline.
 - `-y, --yes`: Do not ask for confirmation.
 
-### `hexa pipelines versions`
-
-List and delete the versions of a pipeline.
-
-**`hexa pipelines versions list PIPELINE`**
+**`hexa pipelines versions PIPELINE`**
 
 List the versions of a pipeline, newest first.
 
 - `-n, --limit INTEGER RANGE`: Maximum number of versions to show. [default: 20; x>=1]
-
-**`hexa pipelines versions delete PIPELINE VERSION`**
-
-Delete a version of a pipeline with its runs.
-
-- `-y, --yes`: Do not ask for confirmation.
 
 ## `hexa queries`
 
 Read and save the SQL queries of the workspace's Data Studio.
 
 Only the queries shared with the workspace and your own private ones are visible.
-Run a query with `hexa database exec -- psql -c "$(hexa queries sql SLUG)"`.
 
 **`hexa queries list`**
 
@@ -452,10 +400,6 @@ List the saved queries, most recently updated first.
 **`hexa queries show SLUG`**
 
 Show a saved query: its details, then its SQL.
-
-**`hexa queries sql SLUG`**
-
-Print only the SQL of a saved query, to pipe or save it.
 
 **`hexa queries create NAME FILE`**
 
@@ -533,7 +477,7 @@ Download the files of a static webapp, as it serves them by default.
 With --json, prints every file with its `local_path`, and `skipped` true for files
 of 10 MB or more that the API cannot return.
 
-- `--version TEXT`: ID of a version, as shown by `hexa webapps versions list`. Defaults to the one the webapp serves.
+- `--version TEXT`: ID of a version, as shown by `hexa webapps versions`. Defaults to the one the webapp serves.
 - `-o, --output DIRECTORY`: Directory to save the files in. Defaults to WEBAPP.
 - `--force`: Replace local files that already exist.
 
@@ -562,11 +506,7 @@ With --json, prints the webapp.
 
 - `-y, --yes`: Do not ask for confirmation.
 
-### `hexa webapps versions`
-
-List the versions of a static webapp.
-
-**`hexa webapps versions list WEBAPP`**
+**`hexa webapps versions WEBAPP`**
 
 List the versions of a static webapp, newest first.
 
@@ -581,13 +521,6 @@ Read and edit the workspace configured in .env.
 Show the workspace and check the configuration.
 
 With --json, prints the workspace with `url` and `user`.
-
-**`hexa workspace homepage`**
-
-Print the workspace homepage, in Markdown.
-
-Change it with `hexa workspace update --homepage`. With --json, prints the
-workspace, whose `description` is the homepage.
 
 **`hexa workspace update`**
 

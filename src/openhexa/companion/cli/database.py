@@ -159,7 +159,6 @@ def queries() -> None:
     """Read and save the SQL queries of the workspace's Data Studio.
 
     Only the queries shared with the workspace and your own private ones are visible.
-    Run a query with `hexa database exec -- psql -c "$(hexa queries sql SLUG)"`.
     """
 
 
@@ -204,19 +203,6 @@ def show_query(client: LazyClient, slug: str, as_json: bool) -> None:
         click.echo(item.description)
     click.echo()
     click.echo(item.sql.rstrip("\n"))
-
-
-@queries.command()
-@click.argument("slug")
-@json_option
-@pass_client
-def sql(client: LazyClient, slug: str, as_json: bool) -> None:
-    """Print only the SQL of a saved query, to pipe or save it."""
-    item = client.get().saved_queries.get(slug)
-    if as_json:
-        print_json(item)
-        return
-    click.echo(item.sql, nl=False)
 
 
 @queries.command()
