@@ -57,9 +57,9 @@ wires the server from flat modules:
 
 - **`server/config.py`**: runtime `Config` and ordered access `Level`s
   (`read_only < builder < full`).
-- **`server/store.py`**: SQLite schema (`PRAGMA user_version` migrations) and store for
-  OAuth clients/codes/tokens, workspace grants and short-lived CLI sessions. OpenHEXA
-  tokens are Fernet-encrypted; all issued tokens are stored only as SHA-256 hashes.
+- **`server/store.py`**: SQLite store for OAuth clients/codes/tokens, workspace grants and
+  short-lived CLI sessions. OpenHEXA tokens are Fernet-encrypted; all issued tokens are
+  stored only as SHA-256 hashes.
 - **`server/oauth.py`**: OAuth authorization server for AI clients.
 - **`server/tools/`**: strictly read-only `/mcp` tools (`workspace.py`, `data.py`,
   `pipelines.py`), plus `openhexa_create_cli_session` (`read_only`) and

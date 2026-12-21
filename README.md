@@ -107,7 +107,7 @@ https://github.com/user-attachments/assets/93ffd0a2-ebd8-4da5-a32f-9e7b2a267e93
 
 ### Installation
 
-Install `hexa` with [uv](https://docs.astral.sh/uv/) (which fetches Python 3.15
+Install `hexa` with [uv](https://docs.astral.sh/uv/) (which fetches Python 3.13+
 automatically if needed):
 
 ```bash
