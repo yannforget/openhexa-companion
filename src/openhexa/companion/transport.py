@@ -1,4 +1,15 @@
-"""Exceptions, GraphQL/storage transport and small helpers shared across the library."""
+"""Exceptions, HTTP transport, base API model and helpers shared across the library.
+
+`Transport` keeps two separate HTTP clients so workspace tokens never leak to storage:
+
+  Library call
+      ├── GraphQL query/mutation ──▶ OpenHEXA `/graphql/` (with Bearer token)
+      └── file upload/download   ──▶ signed storage URL   (no token, no redirects)
+
+`ApiModel` is the frozen Pydantic base shared by all library models: it accepts
+camelCase GraphQL responses or snake_case Python kwargs, and turns GraphQL `null`
+into each field's default when one is declared.
+"""
 
 import mimetypes
 import uuid

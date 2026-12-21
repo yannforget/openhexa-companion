@@ -1,4 +1,16 @@
-"""`hexa local` commands: manage `.hexa/workspace/` copies and run pipelines locally in containers."""
+"""`hexa local` commands: manage `.hexa/workspace/` copies and run pipelines in containers.
+
+`hexa local pull/status/clean` manage local copies under `.hexa/workspace/`:
+
+  .hexa/workspace/
+    ├── files/                      ──▶ mounted at /home/jovyan/workspace (read/write)
+    ├── datasets/<slug>/<version>/  ──▶ mounted at /hexa/workspace/datasets (read/write)
+    └── connections/<slug>.json     ──▶ mounted at /hexa/workspace/connections (read-only)
+
+`hexa local run` stages the pipeline code and `runtime.py` in a temporary run folder,
+starts the workspace's container image running `runtime.py`, and prints the run summary
+it writes on exit. See `cli/runtime.py` for what happens inside the container.
+"""
 
 import json
 import os
