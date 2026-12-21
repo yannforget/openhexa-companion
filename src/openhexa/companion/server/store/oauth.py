@@ -32,7 +32,7 @@ _TOKEN_QUERIES = {
         FROM {table} AS tokens JOIN grants USING (grant_id)
         WHERE tokens.token_hash = :token_hash AND tokens.expires_at > :now
         AND grants.revoked_at IS NULL AND grants.last_used_at > :idle_since
-    """  # noqa: S608 (table names are constants)
+    """
     for table in ("access_tokens", "refresh_tokens")
 }
 
