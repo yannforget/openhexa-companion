@@ -597,6 +597,11 @@ def source_files(source: Path) -> list[Path]:
     return walk_files(source, exclude=("__pycache__",), exclude_top=(WORKSPACE_DIRECTORY,))
 
 
+def version_label(name: str | None, number: int) -> str:
+    """Name a version as OpenHEXA shows it, such as `v3` or `fix [v3]`."""
+    return f"{name} [v{number}]" if name else f"v{number}"
+
+
 def _declared_timeout(tree: ast.Module) -> int | None:
     """Read the `timeout` argument of the `@pipeline` decorator, if given as a literal."""
     for node in ast.walk(tree):
@@ -617,11 +622,6 @@ def _declared_timeout(tree: ast.Module) -> int | None:
                 ):
                     return keyword.value.value
     return None
-
-
-def version_label(name: str | None, number: int) -> str:
-    """Name a version as OpenHEXA shows it, such as `v3` or `fix [v3]`."""
-    return f"{name} [v{number}]" if name else f"v{number}"
 
 
 def _source_file(archive: zipfile.ZipFile, entry: zipfile.ZipInfo) -> SourceFile:

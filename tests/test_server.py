@@ -84,9 +84,9 @@ def fake_openhexa(revoked: set[str]) -> httpx2.MockTransport:
             return _data({"datasetLinkBySlug": _dataset(body["variables"], workspaces)})
         if "pipelineRun(" in body["query"] or "pipelineVersion(" in body["query"]:
             return _data(_pipeline_object(body, workspaces))
-        if "Pipeline(" in body["query"] or "pipelineByCode(" in body["query"]:
-            return _data(_pipeline_change(body, workspaces))
-        if "executeSQL(" in body["query"] or "createSavedQuery(" in body["query"]:
+        if "pipelineByCode(" in body["query"]:
+            return _data(_pipeline_by_code(body, workspaces))
+        if "executeSQL(" in body["query"]:
             return _data(_sql(body))
         if "WorkspaceFiles(" in body["query"] or "WorkspaceFile(" in body["query"]:
             return _data(_workspace_files(body, workspaces))
@@ -98,20 +98,6 @@ def fake_openhexa(revoked: set[str]) -> httpx2.MockTransport:
                         "success": True,
                         "errors": [],
                         "downloadUrl": f"https://{STORAGE_HOST}/ws/{key}",
-                    }
-                }
-            )
-        if "updateWorkspace(" in body["query"]:
-            slug, homepage = (
-                body["variables"]["input"]["slug"],
-                body["variables"]["input"]["description"],
-            )
-            return _data(
-                {
-                    "updateWorkspace": {
-                        "success": True,
-                        "errors": [],
-                        "workspace": _workspace(slug, homepage),
                     }
                 }
             )
@@ -256,13 +242,8 @@ def _pipeline_object(body: Mapping[str, Any], workspaces: set[str]) -> dict[str,
     }
 
 
-def _pipeline_change(body: Mapping[str, Any], workspaces: set[str]) -> dict[str, Any]:
-    """Answer the pipeline lookup, start and stop that starting or stopping a run makes."""
-    if "runPipeline(" in body["query"]:
-        config = body["variables"]["input"]["config"]
-        return {"runPipeline": {"success": True, "errors": [], "run": _run("queued", config)}}
-    if "stopPipeline(" in body["query"]:
-        return {"stopPipeline": {"success": True, "errors": []}}
+def _pipeline_by_code(body: Mapping[str, Any], workspaces: set[str]) -> dict[str, Any]:
+    """Answer `pipelineByCode` for pipeline `etl` in `cases`."""
     if "cases" not in workspaces or body["variables"]["code"] != "etl":
         return {"pipelineByCode": None}
     return {
@@ -358,18 +339,6 @@ def _workspace_files(body: Mapping[str, Any], workspaces: set[str]) -> dict[str,
 
 def _sql(body: Mapping[str, Any]) -> dict[str, Any]:
     """Answer a query with `maxRows` rows of 200 characters, the first one of 600."""
-    if "createSavedQuery(" in body["query"]:
-        query = body["variables"]["input"]
-        saved = {
-            "slug": "cases",
-            "name": query["name"],
-            "description": query["description"],
-            "visibility": query["visibility"],
-            "createdBy": {"displayName": "Alice"},
-            "updatedAt": "2026-11-24T08:00:00+00:00",
-            "content": query["content"],
-        }
-        return {"createSavedQuery": {"success": True, "errors": [], "savedQuery": saved}}
     rows = [
         {"n": i, "label": "x" * (600 if i == 0 else 200)}
         for i in range(body["variables"]["maxRows"])

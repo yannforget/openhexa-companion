@@ -10,6 +10,7 @@ from openhexa.companion.cli.common import (
     check_targets,
     confirm,
     cut,
+    emit,
     format_size,
     format_time,
     json_option,
@@ -19,7 +20,6 @@ from openhexa.companion.cli.common import (
     pass_client,
     print_bytes,
     print_json,
-    print_table,
     save_stream,
     upload_pairs,
     yes_option,
@@ -50,11 +50,10 @@ def list_files(
         empty=f"No files in {directory or 'the root'}",
         complete=True,
     )
-    if as_json:
-        print_json(items)
-        return
-    print_table(
-        [
+    emit(
+        items,
+        as_json=as_json,
+        rows=[
             (
                 item.path,
                 "" if item.is_directory else format_size(item.size),
@@ -62,7 +61,7 @@ def list_files(
             )
             for item in items
         ],
-        ("path", "size", "updated"),
+        headers=("path", "size", "updated"),
     )
 
 
@@ -173,27 +172,6 @@ def upload(
         print_json(uploaded)
 
 
-def _check_remote_targets(library: Client, paths: list[str]) -> None:
-    """Refuse to replace workspace files, listing each destination directory once."""
-    remote: set[str] = set()
-    for directory in sorted({PurePosixPath(path).parent.as_posix() for path in paths}):
-        remote |= _paths_in(library, "" if directory == "." else directory)
-    existing = [path for path in paths if path in remote]
-    if existing:
-        raise click.ClickException(
-            f"Not uploading: {', '.join(existing)} already exist in the workspace files. "
-            "Use --force to replace."
-        )
-
-
-def _paths_in(library: Client, directory: str) -> set[str]:
-    """The paths directly in `directory` of the workspace files, none if it does not exist."""
-    try:
-        return {item.path for item in library.files.list(directory)}
-    except NotFoundError:
-        return set()
-
-
 @files.command()
 @click.argument("path")
 @yes_option
@@ -215,3 +193,24 @@ def delete(client: LazyClient, path: str, yes: bool, as_json: bool) -> None:
     click.echo(f"Deleted {item.path}", err=True)
     if as_json:
         print_json(item)
+
+
+def _check_remote_targets(library: Client, paths: list[str]) -> None:
+    """Refuse to replace workspace files, listing each destination directory once."""
+    remote: set[str] = set()
+    for directory in sorted({PurePosixPath(path).parent.as_posix() for path in paths}):
+        remote |= _paths_in(library, "" if directory == "." else directory)
+    existing = [path for path in paths if path in remote]
+    if existing:
+        raise click.ClickException(
+            f"Not uploading: {', '.join(existing)} already exist in the workspace files. "
+            "Use --force to replace."
+        )
+
+
+def _paths_in(library: Client, directory: str) -> set[str]:
+    """The paths directly in `directory` of the workspace files, none if it does not exist."""
+    try:
+        return {item.path for item in library.files.list(directory)}
+    except NotFoundError:
+        return set()

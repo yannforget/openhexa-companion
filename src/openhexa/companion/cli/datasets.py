@@ -12,6 +12,7 @@ from openhexa.companion.cli.common import (
     check_targets,
     confirm,
     cut,
+    emit,
     fetch_limit,
     format_size,
     format_time,
@@ -58,15 +59,14 @@ def list_datasets(client: LazyClient, limit: int | None, as_json: bool) -> None:
         limit,
         empty=f"No datasets in workspace {workspace}",
     )
-    if as_json:
-        print_json(items)
-        return
-    print_table(
-        [
+    emit(
+        items,
+        as_json=as_json,
+        rows=[
             (d.slug if d.workspace == workspace else d.reference, d.latest_version, d.name)
             for d in items
         ],
-        ("dataset", "latest version", "name"),
+        headers=("dataset", "latest version", "name"),
     )
 
 
@@ -126,12 +126,11 @@ def files(
         limit,
         empty=f"Version {version.name} of dataset {dataset} has no files",
     )
-    if as_json:
-        print_json(items)
-        return
-    print_table(
-        [(f.path, format_size(f.size), f.content_type) for f in items],
-        ("path", "size", "content type"),
+    emit(
+        items,
+        as_json=as_json,
+        rows=[(f.path, format_size(f.size), f.content_type) for f in items],
+        headers=("path", "size", "content type"),
     )
 
 
@@ -303,10 +302,8 @@ def create(
     if uploads:
         version = _publish(library, item.slug, uploads, version_name or "v1", message)
         item = library.datasets.get(item.slug)
-    if as_json:
-        print_json(item if version is None else nest(item, version=version))
-        return
-    click.echo(item.slug)
+    if not emit(item if version is None else nest(item, version=version), as_json=as_json):
+        click.echo(item.slug)
 
 
 @datasets.command()
@@ -333,33 +330,8 @@ def publish(
     """
     uploads = upload_pairs(sources)
     version = _publish(client.get(), dataset, uploads, version_name, message)
-    if as_json:
-        print_json(version)
-        return
-    click.echo(version["name"])
-
-
-def _publish(
-    library: Client,
-    dataset: str,
-    uploads: list[tuple[Path, str]],
-    version_name: str,
-    message: str | None,
-) -> dict[str, Any]:
-    """Create a version of `dataset` with the files of `uploads`, reporting progress.
-
-    Returns:
-        The version as JSON, with its `files`.
-    """
-    version = library.datasets.create_version(dataset, version_name, message)
-    uploaded = []
-    for local, path in uploads:
-        uploaded.append(library.datasets.upload(version, local, path))
-        click.echo(f"{path} ({format_size(local.stat().st_size)})", err=True)
-    click.echo(
-        f"Published version {version.name} of {dataset} with {len(uploaded)} file(s)", err=True
-    )
-    return nest(version, files=uploaded)
+    if not emit(version, as_json=as_json):
+        click.echo(version["name"])
 
 
 @datasets.command()
@@ -430,17 +402,8 @@ def list_versions(client: LazyClient, dataset: str, limit: int, as_json: bool) -
         limit,
         empty=f"Dataset {dataset} has no version yet",
     )
-    if as_json:
-        print_json(items)
-        return
-    _print_versions(items)
-
-
-def _print_versions(items: list[DatasetVersion]) -> None:
-    print_table(
-        [(v.name, format_time(v.created_at), v.changelog or "") for v in items],
-        ("version", "created", "message"),
-    )
+    if not emit(items, as_json=as_json):
+        _print_versions(items)
 
 
 @versions.command("update")
@@ -539,3 +502,33 @@ def delete_attribute(client: LazyClient, dataset: str, key: str, as_json: bool) 
     click.echo(f"Removed {key} from {item.reference}", err=True)
     if as_json:
         print_json(item)
+
+
+def _publish(
+    library: Client,
+    dataset: str,
+    uploads: list[tuple[Path, str]],
+    version_name: str,
+    message: str | None,
+) -> dict[str, Any]:
+    """Create a version of `dataset` with the files of `uploads`, reporting progress.
+
+    Returns:
+        The version as JSON, with its `files`.
+    """
+    version = library.datasets.create_version(dataset, version_name, message)
+    uploaded = []
+    for local, path in uploads:
+        uploaded.append(library.datasets.upload(version, local, path))
+        click.echo(f"{path} ({format_size(local.stat().st_size)})", err=True)
+    click.echo(
+        f"Published version {version.name} of {dataset} with {len(uploaded)} file(s)", err=True
+    )
+    return nest(version, files=uploaded)
+
+
+def _print_versions(items: list[DatasetVersion]) -> None:
+    print_table(
+        [(v.name, format_time(v.created_at), v.changelog or "") for v in items],
+        ("version", "created", "message"),
+    )
