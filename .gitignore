@@ -24,6 +24,11 @@ dist/
 .coverage.*
 htmlcov/
 
+# Frontend
+frontend/node_modules/
+frontend/dist/
+src/openhexa/companion/server/static/app/
+
 # Editors and OS
 .idea/
 .vscode/

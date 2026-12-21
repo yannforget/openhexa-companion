@@ -1,6 +1,6 @@
-"""Workspace clients for the grant of the current MCP request, and tool error mapping."""
+"""Workspace clients, policy checks and CLI session minting for the current MCP request."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 
 import anyio.to_thread
 import httpx2
@@ -10,11 +10,17 @@ from mcp.server.mcpserver.exceptions import ToolError
 from openhexa.companion import AuthenticationError, Client, OpenHexaError
 from openhexa.companion._util import format_options
 from openhexa.companion.server.config import Config
-from openhexa.companion.server.store import Store, StoredWorkspace
+from openhexa.companion.server.policy import Capability, missing_capabilities
+from openhexa.companion.server.store import (
+    GrantWorkspace,
+    IssuedCliSession,
+    Store,
+    WorkspaceAccess,
+)
 
 
 class Access:
-    """Runs library operations with the OpenHEXA tokens of the caller's grant."""
+    """Runs library operations and mints CLI sessions under the caller's grant and policy."""
 
     def __init__(
         self, config: Config, store: Store, http_transport: httpx2.BaseTransport | None
@@ -23,26 +29,30 @@ class Access:
         self._store = store
         self._http_transport = http_transport
 
-    async def workspaces(self) -> list[StoredWorkspace]:
-        """List the workspaces of the caller's grant."""
-        return await anyio.to_thread.run_sync(self._store.grant_workspaces, grant_id())
+    @property
+    def public_url(self) -> str:
+        """Public base URL of this companion deployment (also the GraphQL proxy base URL)."""
+        return self._config.public_url
 
-    async def run[T](self, workspace: str, operation: Callable[[Client], T]) -> T:
-        """Call `operation` with a client for `workspace`, in a worker thread.
+    async def workspaces(self) -> list[GrantWorkspace]:
+        """List the workspaces of the caller's grant with their capability ceilings."""
+        return await anyio.to_thread.run_sync(self._store.grants.grant_workspaces, grant_id())
+
+    async def run[T](
+        self,
+        workspace: str,
+        operation: Callable[[Client], T],
+        *,
+        capability: Capability = Capability.READ,
+    ) -> T:
+        """Call `operation` with a client for `workspace`, after checking `capability`.
 
         Raises:
-            ToolError: The grant does not hold the workspace, or the library raised. The
-                message is the library's, with a pointer to the account page when
-                OpenHEXA rejected the token.
+            ToolError: The grant does not hold the workspace, its ceiling does not allow
+                `capability`, or the library raised.
         """
         grant = grant_id()
-        access = await anyio.to_thread.run_sync(self._store.workspace_access, grant, workspace)
-        if access is None:
-            slugs = [ws.slug for ws in await self.workspaces()]
-            raise ToolError(
-                f"Workspace '{workspace}' is not connected to this MCP server. Connected "
-                f"workspaces: {format_options(slugs)}"
-            )
+        access = await self._require_workspace(grant, workspace, (capability,))
 
         def call() -> T:
             with Client(
@@ -58,7 +68,7 @@ class Access:
         except AuthenticationError as err:
             if not access.token_rejected:
                 await anyio.to_thread.run_sync(
-                    self._store.set_token_rejected, grant, workspace, True
+                    self._store.grants.set_token_rejected, grant, workspace, True
                 )
             raise ToolError(
                 f"{err}. The OpenHEXA token stored for workspace '{workspace}' no longer "
@@ -67,8 +77,51 @@ class Access:
         except OpenHexaError as err:
             raise ToolError(str(err)) from err
         if access.token_rejected:
-            await anyio.to_thread.run_sync(self._store.set_token_rejected, grant, workspace, False)
+            await anyio.to_thread.run_sync(
+                self._store.grants.set_token_rejected, grant, workspace, False
+            )
         return result
+
+    async def create_cli_session(
+        self,
+        workspace: str,
+        capabilities: Collection[Capability],
+        *,
+        lifetime: int,
+    ) -> IssuedCliSession:
+        """Mint a short-lived CLI proxy session if `capabilities` fit the workspace ceiling."""
+        grant = grant_id()
+        required = frozenset(capabilities) | {Capability.READ}
+        await self._require_workspace(grant, workspace, required)
+        return await anyio.to_thread.run_sync(
+            lambda: self._store.cli_sessions.create(
+                grant_id=grant,
+                workspace=workspace,
+                capabilities=required,
+                lifetime=lifetime,
+            )
+        )
+
+    async def _require_workspace(
+        self, grant: str, workspace: str, required: Collection[Capability]
+    ) -> WorkspaceAccess:
+        access = await anyio.to_thread.run_sync(
+            self._store.grants.workspace_access, grant, workspace
+        )
+        if access is None:
+            slugs = [ws.slug for ws in await self.workspaces()]
+            raise ToolError(
+                f"Workspace '{workspace}' is not connected to this MCP server. Connected "
+                f"workspaces: {format_options(slugs)}"
+            )
+        missing = missing_capabilities(access.capabilities, required)
+        if missing:
+            names = ", ".join(cap.value for cap in missing)
+            raise ToolError(
+                f"Workspace '{workspace}' does not allow {names} for this client. "
+                f"Raise its permission preset at {self._config.public_url}/account"
+            )
+        return access
 
 
 def grant_id() -> str:

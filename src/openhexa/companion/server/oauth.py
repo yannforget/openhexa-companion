@@ -37,13 +37,13 @@ class Provider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshToken,
 
     @override
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
-        info = await anyio.to_thread.run_sync(self._store.get_client, client_id)
+        info = await anyio.to_thread.run_sync(self._store.oauth.get_client, client_id)
         return None if info is None else OAuthClientInformationFull.model_validate_json(info)
 
     @override
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
         await anyio.to_thread.run_sync(
-            self._store.save_client, client_info.client_id, client_info.model_dump_json()
+            self._store.oauth.save_client, client_info.client_id, client_info.model_dump_json()
         )
 
     @override
@@ -61,7 +61,7 @@ class Provider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshToken,
             )
         await anyio.to_thread.run_sync(self._store.purge)
         request_id = await anyio.to_thread.run_sync(
-            self._store.create_pending, client.client_id, params.model_dump_json()
+            self._store.oauth.create_pending, client.client_id, params.model_dump_json()
         )
         return f"{self._config.public_url}/connect?request={request_id}"
 
@@ -69,7 +69,7 @@ class Provider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshToken,
     async def load_authorization_code(
         self, client: OAuthClientInformationFull, authorization_code: str
     ) -> AuthorizationCode | None:
-        code = await anyio.to_thread.run_sync(self._store.get_code, authorization_code)
+        code = await anyio.to_thread.run_sync(self._store.oauth.get_code, authorization_code)
         if code is None or code.client_id != client.client_id:
             return None
         params = AuthorizationParams.model_validate_json(code.params)
@@ -90,7 +90,7 @@ class Provider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshToken,
         self, client: OAuthClientInformationFull, authorization_code: AuthorizationCode
     ) -> OAuthToken:
         tokens = await anyio.to_thread.run_sync(
-            self._store.exchange_code, authorization_code.code, authorization_code.scopes
+            self._store.oauth.exchange_code, authorization_code.code, authorization_code.scopes
         )
         if tokens is None:
             raise TokenError("invalid_grant", "authorization code was already used")
@@ -100,7 +100,7 @@ class Provider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshToken,
     async def load_refresh_token(
         self, client: OAuthClientInformationFull, refresh_token: str
     ) -> RefreshToken | None:
-        token = await anyio.to_thread.run_sync(self._store.get_refresh_token, refresh_token)
+        token = await anyio.to_thread.run_sync(self._store.oauth.get_refresh_token, refresh_token)
         if token is None or token.client_id != client.client_id:
             return None
         return RefreshToken(
@@ -117,7 +117,7 @@ class Provider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshToken,
         self, client: OAuthClientInformationFull, refresh_token: RefreshToken, scopes: list[str]
     ) -> OAuthToken:
         tokens = await anyio.to_thread.run_sync(
-            self._store.rotate_refresh_token, refresh_token.token, scopes
+            self._store.oauth.rotate_refresh_token, refresh_token.token, scopes
         )
         if tokens is None:
             raise TokenError("invalid_grant", "refresh token was already used")
@@ -125,7 +125,7 @@ class Provider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshToken,
 
     @override
     async def load_access_token(self, token: str) -> AccessToken | None:
-        access = await anyio.to_thread.run_sync(self._store.get_access_token, token)
+        access = await anyio.to_thread.run_sync(self._store.oauth.get_access_token, token)
         if access is None:
             return None
         return AccessToken(
@@ -141,7 +141,7 @@ class Provider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshToken,
     async def revoke_token(self, token: AccessToken | RefreshToken) -> None:
         """Revoke the whole grant, so that neither token of the pair keeps working."""
         if token.subject is not None:
-            await anyio.to_thread.run_sync(self._store.revoke_grant, token.subject)
+            await anyio.to_thread.run_sync(self._store.oauth.revoke_grant, token.subject)
 
 
 def _oauth_token(tokens: IssuedTokens) -> OAuthToken:

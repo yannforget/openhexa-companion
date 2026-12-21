@@ -9,6 +9,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, Field, JsonValue
 
 from openhexa.companion import Client, Dataset, DatasetVersion
+from openhexa.companion.server.policy import Capability
 from openhexa.companion.server.tools._access import Access
 from openhexa.companion.server.tools._shared import (
     DEFAULT_LIST_LIMIT,
@@ -287,6 +288,7 @@ def register_writes(server: MCPServer, access: Access) -> None:
         item = await access.run(
             workspace,
             lambda client: client.datasets.update(dataset, name=name, description=description),
+            capability=Capability.DOCS_WRITE,
         )
         return _details(workspace, item)
 
@@ -307,7 +309,9 @@ def register_writes(server: MCPServer, access: Access) -> None:
     ) -> DatasetDetails:
         """Set a custom metadata attribute of an OpenHEXA dataset, replacing any previous value."""
         item = await access.run(
-            workspace, lambda client: client.datasets.set_attribute(dataset, key, value)
+            workspace,
+            lambda client: client.datasets.set_attribute(dataset, key, value),
+            capability=Capability.DOCS_WRITE,
         )
         return _details(workspace, item)
 
@@ -323,7 +327,9 @@ def register_writes(server: MCPServer, access: Access) -> None:
     ) -> DatasetDetails:
         """Remove a custom metadata attribute from an OpenHEXA dataset."""
         item = await access.run(
-            workspace, lambda client: client.datasets.delete_attribute(dataset, key)
+            workspace,
+            lambda client: client.datasets.delete_attribute(dataset, key),
+            capability=Capability.DOCS_WRITE,
         )
         return _details(workspace, item)
 

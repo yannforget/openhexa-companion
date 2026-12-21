@@ -26,7 +26,7 @@ RECEIVED: list[tuple[str, dict[str, Any]]] = []
 class FakeOpenHexa(BaseHTTPRequestHandler):
     """Records forwarded requests and answers every one with a fixed result."""
 
-    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+    def log_message(self, format: str, *args: Any) -> None:
         pass
 
     def do_POST(self) -> None:
@@ -92,11 +92,11 @@ def server(workspace: Path, upstream: ThreadingHTTPServer) -> Iterator[LocalServ
 def _request(
     url: str, *, method: str = "GET", data: bytes | None = None, token: str | None = None
 ) -> tuple[int, bytes]:
-    request = urllib.request.Request(url, data=data, method=method)  # noqa: S310
+    request = urllib.request.Request(url, data=data, method=method)
     if token:
         request.add_header("Authorization", f"Bearer {token}")
     try:
-        with urllib.request.urlopen(request, timeout=10) as response:  # noqa: S310
+        with urllib.request.urlopen(request, timeout=10) as response:
             return response.status, response.read()
     except urllib.error.HTTPError as err:
         return err.code, err.read()

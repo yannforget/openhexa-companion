@@ -7,6 +7,7 @@ Every tool of the MCP server, with the description AI clients see. Tools marked
 access works.
 
 - [Workspaces](#workspaces)
+- [CLI sessions](#cli sessions)
 - [Datasets](#datasets)
 - [Database](#database)
 - [Pipelines](#pipelines)
@@ -29,7 +30,9 @@ Read an OpenHEXA workspace: its name, Docker image and homepage.
 
 The homepage is Markdown written by workspace members, often describing the
 workspace's purpose, data sources and conventions; it is empty if they wrote
-none. docker_image is null when pipelines and notebooks use the default image.
+none. Workspace files referenced in the homepage (such as docs/index.md) are
+read with `hexa files` using openhexa_create_cli_session. docker_image is null
+when pipelines and notebooks use the default image.
 
 - `workspace` (string, required): Slug of the OpenHEXA workspace, as listed by openhexa_list_workspaces.
 
@@ -62,6 +65,34 @@ it. Only workspace editors and admins may change the homepage.
 
 - `workspace` (string, required): Slug of the OpenHEXA workspace, as listed by openhexa_list_workspaces.
 - `homepage` (string, required): The complete new homepage, in Markdown.
+
+## CLI sessions
+
+**`openhexa_create_cli_session`**
+
+Mint a short-lived read-only session for running `hexa` in a shell sandbox.
+
+Returns OPENHEXA_URL (the companion's guardrailed GraphQL proxy, not
+app.openhexa.org), OPENHEXA_WORKSPACE and a temporary OPENHEXA_TOKEN valid for
+2 hours, pinned to `workspace` and restricted to read operations (datasets,
+workspace files, database SQL, pipelines, runs and webapps; no writes and no
+secrets). Install the CLI from package `openhexa-companion` (not `openhexa.sdk`).
+Call this tool again to renew when the token expires. Export these variables in
+the shell rather than committing them to `.env` or webapp builds.
+
+- `workspace` (string, required): Slug of the OpenHEXA workspace, as listed by openhexa_list_workspaces.
+
+**`openhexa_request_cli_write_session`** (**write**)
+
+Mint a short-lived write-enabled session for `hexa` after user approval.
+
+Every requested capability must be allowed by the workspace's permission preset
+on the account page. The token is valid for 2 hours, pinned to `workspace`, and
+can be revoked immediately on the account page.
+
+- `workspace` (string, required): Slug of the OpenHEXA workspace, as listed by openhexa_list_workspaces.
+- `capabilities` (list of `docs_write` | `data_publish` | `webapp_publish` | `pipeline_run` | `pipeline_deploy` | `delete` | `public_publish`, required): Write capabilities needed for this task, such as ['data_publish'] or ['webapp_publish']. Always includes 'read'.
+- `reason` (string, required): Short description of the changes to be made, shown to the user.
 
 ## Datasets
 

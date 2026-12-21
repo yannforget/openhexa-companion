@@ -3,6 +3,8 @@
 import os
 import signal
 import subprocess
+import sys
+from pathlib import Path
 
 import click
 
@@ -12,6 +14,7 @@ from openhexa.companion.cli._output import (
     fetch_limit,
     json_option,
     limit_option,
+    note,
     print_json,
     print_table,
 )
@@ -20,10 +23,10 @@ from openhexa.companion.cli.connections import HIDDEN, show_secrets_option
 
 @click.group()
 def database() -> None:
-    """Read the tables and credentials of the workspace database.
+    """Inspect and query the workspace PostgreSQL database.
 
-    Query it with ordinary clients through `hexa database exec`. Only workspace editors
-    and admins, and organization admins and owners, get the credentials.
+    Use `hexa database query` for read-only SQL over the OpenHEXA API (no database
+    credentials needed), or `hexa database exec` to run a local client such as psql.
     """
 
 
@@ -42,6 +45,61 @@ def tables(client: LazyClient, limit: int | None, as_json: bool) -> None:
         print_json(items)
         return
     print_table([(t.name, t.rows) for t in items], ("table", "rows"))
+
+
+@database.command()
+@click.argument("table")
+@json_option
+@pass_client
+def show(client: LazyClient, table: str, as_json: bool) -> None:
+    """Show a database table, its row count and its columns."""
+    item = client.get().database.table(table)
+    if as_json:
+        print_json(item)
+        return
+    rows = "unknown rows" if item.rows is None else f"{item.rows} rows"
+    click.echo(f"{item.name} ({rows})")
+    if item.columns:
+        click.echo()
+        print_table([(c.name, c.type) for c in item.columns], ("column", "type"))
+
+
+@database.command()
+@click.argument("sql", required=False)
+@click.option(
+    "-f",
+    "--file",
+    "sql_file",
+    type=click.Path(dir_okay=False, allow_dash=True, path_type=Path),
+    help="Read the SQL statement from a file, or `-` for standard input.",
+)
+@limit_option("rows", default=50)
+@json_option
+@pass_client
+def query(
+    client: LazyClient,
+    sql: str | None,
+    sql_file: Path | None,
+    limit: int,
+    as_json: bool,
+) -> None:
+    """Run a read-only SQL query on the workspace database through the OpenHEXA API.
+
+    Runs a single statement with a read-only role and a 10-second timeout; no database
+    password or direct PostgreSQL connection is needed. Pass SQL as an argument, or
+    read it with --file (use `-` for stdin).
+    """
+    statement = _read_sql(sql, sql_file)
+    result = client.get().database.query(statement, max_rows=limit)
+    if as_json:
+        print_json(result)
+        return
+    if not result.rows:
+        note("Query returned no rows")
+        return
+    print_table(result.rows, result.columns)
+    if result.truncated:
+        note(f"Showing the first {len(result.rows)} rows; use -n to show more")
 
 
 @database.command()
@@ -112,3 +170,17 @@ def exec_command(client: LazyClient, command: tuple[str, ...], write: bool, as_j
         signal.signal(signal.SIGINT, previous)
     # A command killed by a signal exits like it would in a shell.
     raise click.exceptions.Exit(128 - code if code < 0 else code)
+
+
+def _read_sql(sql: str | None, sql_file: Path | None) -> str:
+    if sql is not None and sql_file is not None:
+        raise click.UsageError("Give either a SQL argument or --file, not both")
+    if sql_file is not None:
+        text = sys.stdin.read() if str(sql_file) == "-" else sql_file.read_text(encoding="utf-8")
+    elif sql is not None:
+        text = sql
+    else:
+        raise click.UsageError("Give a SQL statement or pass --file")
+    if not text.strip():
+        raise click.UsageError("SQL statement is empty")
+    return text

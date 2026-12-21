@@ -219,7 +219,7 @@ class Router:
         return status, content
 
     def forward(self, body: dict[str, Any]) -> tuple[int, bytes]:
-        request = urllib.request.Request(  # noqa: S310 (the URL is the OpenHEXA instance)
+        request = urllib.request.Request(
             self.settings["openhexa_url"].rstrip("/") + "/graphql/",
             data=json.dumps(body).encode(),
             headers={
@@ -229,7 +229,7 @@ class Router:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(request, timeout=FORWARD_TIMEOUT) as response:  # noqa: S310
+            with urllib.request.urlopen(request, timeout=FORWARD_TIMEOUT) as response:
                 return response.status, response.read()
         except urllib.error.HTTPError as err:
             return err.code, err.read()
@@ -449,7 +449,7 @@ class Handler(BaseHTTPRequestHandler):
     server: "LocalServer"  # pyrefly: ignore[bad-override-mutable-attribute]
     protocol_version = "HTTP/1.1"
 
-    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 (overridden signature)
+    def log_message(self, format: str, *args: Any) -> None:
         pass
 
     def reply(self, status: int, body: bytes = b"", content_type: str = "text/plain") -> None:

@@ -57,7 +57,7 @@ class Transport:
         self.url = url.rstrip("/")
         self.host = httpx2.URL(self.url).host or self.url
         self._api = httpx2.Client(
-            base_url=self.url,
+            base_url=f"{self.url}/",
             headers={"Authorization": f"Bearer {token}"},
             timeout=timeout,
             transport=http_transport,
@@ -80,11 +80,11 @@ class Transport:
         """
         try:
             response = self._api.post(
-                "/graphql/", json={"query": query, "variables": dict(variables or {})}
+                "graphql/", json={"query": query, "variables": dict(variables or {})}
             )
         except httpx2.TransportError as err:
             raise APIError(f"Could not reach OpenHEXA at {self.host}: {err}") from err
-        if response.status_code in {401, 403}:
+        if response.status_code == 401:
             raise self._authentication_error()
         if response.status_code == 413:
             raise APIError(
@@ -94,16 +94,30 @@ class Transport:
         try:
             body = response.json()
         except ValueError:
+            if response.status_code == 403:
+                raise self._authentication_error() from None
             raise APIError(
                 f"OpenHEXA at {self.host} returned HTTP {response.status_code} "
                 "without a GraphQL response"
             ) from None
         errors = body.get("errors") or []
-        if any(error.get("extensions", {}).get("code") == "UNAUTHENTICATED" for error in errors):
+        codes = [
+            code
+            for error in errors
+            if isinstance(code := (error.get("extensions") or {}).get("code"), str)
+        ]
+        if "UNAUTHENTICATED" in codes:
             raise self._authentication_error()
+        if response.status_code == 403 or any(
+            code in {"FORBIDDEN", "PERMISSION_DENIED"} for code in codes
+        ):
+            if not errors:
+                raise self._authentication_error()
+            messages = "; ".join(error.get("message", "permission denied") for error in errors)
+            raise PermissionDeniedError(messages, codes or ["FORBIDDEN"])
         if errors:
             messages = "; ".join(error.get("message", "unknown error") for error in errors)
-            raise APIError(f"OpenHEXA at {self.host} rejected a request: {messages}")
+            raise APIError(f"OpenHEXA at {self.host} rejected a request: {messages}", codes)
         if response.status_code != 200 or body.get("data") is None:
             raise APIError(f"OpenHEXA at {self.host} returned HTTP {response.status_code}")
         return body["data"]

@@ -53,6 +53,16 @@ Fly takes daily snapshots of the volume. To deploy a new version, run `fly deplo
   ask users to connect again.
 - **Public URL**: changing it means users have to add the server again.
 
+## Building the frontend
+
+The `/connect` and `/account` UI is a React app in `frontend/`. The `Dockerfile` builds
+it automatically in a multi-stage build. When running from a local checkout without
+Docker, build it once (or run `npm run dev` in `frontend/` for live reload on port 5173):
+
+```bash
+cd frontend && npm ci && npm run build
+```
+
 ## Testing with Claude
 
 To try a change with Claude, run the server locally and expose it through an HTTPS

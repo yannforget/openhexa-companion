@@ -4,7 +4,7 @@ version = "0.3.1"
 authors = [
     { name = "Yann Forget", email = "yforget@bluesquarehub.com" }
 ]
-requires-python = ">=3.15"
+requires-python = ">=3.13"
 dependencies = [
     "click>=8.5.1",
     "httpx2>=2.16.2",
@@ -16,7 +16,7 @@ hexa = "openhexa.companion.cli:main"
 [project.optional-dependencies]
 server = [
     "cryptography>=50.0.2",
-    "jinja2>=3.1.6",
+    "graphql-core>=3.2,<3.3",
     "mcp>=2.3.0",
     "uvicorn>=0.54.0",
 ]
@@ -33,7 +33,6 @@ openhexa-companion = { workspace = true }
 
 [dependency-groups]
 dev = [
-    "graphql-core>=3.2,<3.3",
     "openhexa-companion[server]",
     "pyrefly>=1.5.0",
     "pytest>=9.2.0",
@@ -54,81 +53,34 @@ project-includes = ["src/**/*.py", "tests/**/*.py", "scripts/**/*.py"]
 [tool.ruff]
 line-length = 100
 required-version = ">=0.16"
+include = ["src/**/*.py", "src/**/*.pyi", "tests/**/*.py", "tests/**/*.pyi", "scripts/**/*.py"]
 
 [tool.ruff.lint]
+# Built on Ruff 0.17's curated default ruleset; only add project-specific rules.
 extend-select = [
-    "BLE",   # flake8-blind-except
-    "TRY",   # tryceratops
-    "S",     # flake8-bandit
-    "B",     # flake8-bugbear
-    "E",     # pycodestyle errors
-    "PL",    # pylint
-    "PGH",   # pygrep-hooks (blanket noqa / type: ignore)
-    "RUF",   # ruff-specific rules
-    "PT",    # flake8-pytest-style
-    "F",     # pyflakes
-    "ASYNC", # flake8-async
-    "RET",   # flake8-return
-    "LOG",   # flake8-logging
-    "G",     # flake8-logging-format
-    "DTZ",   # flake8-datetimez
-    "ARG",   # flake8-unused-arguments
-    "T20",   # flake8-print
-    "ERA",   # eradicate
-    "FIX",   # flake8-fixme
-    "SIM",   # flake8-simplify
-    "W",     # pycodestyle warnings
-    "I",     # isort
-    "N",     # pep8-naming
-    "UP",    # pyupgrade
-    "C4",    # flake8-comprehensions
-    "FURB",  # refurb
-    "PIE",   # flake8-pie
-    "RSE",   # flake8-raise
-    "FLY",   # flynt
-    "PTH",   # flake8-use-pathlib
-    "SLF",   # flake8-self
-    "A",     # flake8-builtins
-    "ISC",   # flake8-implicit-str-concat
-    "YTT",   # flake8-2020
-    "T10",   # flake8-debugger
-    "ICN",   # flake8-import-conventions
-    "PYI",   # flake8-pyi
-    "SLOT",  # flake8-slots
-    "TID",   # flake8-tidy-imports
-    "INT",   # flake8-gettext
-    "FA",    # flake8-future-annotations
-    "D",     # pydocstyle
+    "D",      # pydocstyle: Google-style docstring formatting
+    "N",      # pep8-naming: standard identifier naming
+    "PTH",    # use-pathlib: prefer pathlib.Path over os.path
+    "PT",     # pytest-style: clean fixtures and pytest.raises usage
+    "PGH",    # pygrep-hooks: require rule codes on noqa / type: ignore
+    "ARG",    # unused-arguments: flag dead function parameters
+    "T20",    # print: forbid leftover print() calls
+    "G",      # logging-format: flag eager f-strings in log calls
+    "DTZ005", # datetimez: require tz on datetime.now()
 ]
 ignore = [
-    "ISC001",  # single-line-implicit-string-concatenation (conflicts with formatter)
-    "SIM105",  # suppressible-exception (contextlib.suppress hides failures from S110)
-    "TRY003",  # raise-vanilla-args (overly strict for simple exceptions)
-    "PLR0911", # too-many-return-statements (early returns are clearer)
-    "PLR0913", # too-many-arguments (too restrictive for complex APIs)
-    "PLR2004", # magic-value-comparison (too many false positives)
-    "RET504",  # unnecessary-assign (useful for readability/debugging)
-    "S105",    # hardcoded-password-string (false positives on token names)
-    "S106",    # hardcoded-password-func-arg (same)
-    "S107",    # hardcoded-password-default (same)
-    "S603",    # subprocess-without-shell-equals-true (too many false positives)
-    "S607",    # start-process-with-partial-path
-    "FIX002",  # line-contains-todo (TODOs are fine; FIXME/HACK/XXX still flagged)
-    "D1",      # missing docstrings: don't require them, only check the ones that exist
-    "D206",    # conflicts with formatter
-    "D300",    # conflicts with formatter
+    "D1",   # missing docstrings (only validate existing ones)
+    "D206", # docstring indentation (conflicts with formatter)
+    "D300", # triple double quotes (conflicts with formatter)
 ]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
 
 [tool.ruff.lint.per-file-ignores]
-# Run with the Python of the pipeline image (3.13), not the companion's.
-"src/openhexa/companion/cli/_runtime/**" = [
-    "UP037", # quoted annotations: Python 3.13 evaluates them
-]
 "tests/**" = [
-    "S101",    # assert is how pytest works
-    "SLF001",  # tests may access private members
-    "ARG",     # unused fixture arguments
+    "ARG", # allow unused pytest fixture arguments
+]
+"scripts/**" = [
+    "T201", # allow print() in CLI scripts
 ]

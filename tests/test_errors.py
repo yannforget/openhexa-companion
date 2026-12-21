@@ -36,3 +36,44 @@ def test_request_too_large_is_explained(tmp_path):
         client.pipelines.deploy("cases", tmp_path)
 
     assert error.value.codes == ("REQUEST_TOO_LARGE",)
+
+
+def test_forbidden_graphql_error_raises_permission_denied():
+    body = {"errors": [{"message": "Blocked by policy", "extensions": {"code": "FORBIDDEN"}}]}
+    client = _client(httpx2.Response(403, json=body))
+
+    with pytest.raises(PermissionDeniedError, match="Blocked by policy") as error:
+        client.get_workspace()
+
+    assert error.value.codes == ("FORBIDDEN",)
+
+
+def test_base_url_path_prefix_is_preserved():
+    seen: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(str(request.url))
+        return httpx2.Response(
+            200,
+            json={
+                "data": {
+                    "workspace": {
+                        "slug": "ws",
+                        "name": "WS",
+                        "description": "",
+                        "configuration": {},
+                        "dockerImage": None,
+                    }
+                }
+            },
+        )
+
+    client = Client(
+        "https://companion.test/proxy/ws",
+        "ws",
+        "token",
+        http_transport=httpx2.MockTransport(handler),
+    )
+    client.get_workspace()
+
+    assert seen == ["https://companion.test/proxy/ws/graphql/"]

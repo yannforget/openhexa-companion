@@ -6,6 +6,7 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Self
 from urllib.parse import urlsplit
 
 # Where users download the openhexa-mcp skill, released with the MCP server.
@@ -50,7 +51,7 @@ class Config:
             )
 
     @classmethod
-    def from_env(cls, env: Mapping[str, str] = os.environ) -> Config:
+    def from_env(cls, env: Mapping[str, str] = os.environ) -> Self:
         """Read the configuration from environment variables.
 
         Raises:

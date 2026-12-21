@@ -5,13 +5,31 @@ OpenHEXA workspaces. To add it to a client, see the [README](../README.md#the-mc
 
 ## Access
 
-When you connect a client, the server opens a page where you enter a token for each
-workspace the client may use. The client gets its own credentials for the server, never
-your OpenHEXA tokens, and can do in each workspace what your token allows.
+When you connect a client, the server opens a page where you enter a token and choose a
+permission preset for each workspace the client may use:
 
-The account page, at `/account`, shows how to connect a client. There you can also choose
-which workspaces each client reaches, disconnect a client, or forget a token. Forgetting a
-token doesn't revoke it in OpenHEXA: if it may have leaked, revoke it there too.
+- **Read-only**: read datasets, files, database tables and SQL, saved queries, pipelines
+  and webapps.
+- **Builder** *(default)*: Read-only plus editing documentation and saved queries,
+  publishing datasets, uploading private workspace files and publishing private webapps.
+  Deletes, public exposure, pipeline runs/deploys and secret reads stay off.
+- **Full**: Builder plus running and deploying pipelines, deleting items and publishing
+  public webapps or files. Raw database passwords, connection secrets and pipeline
+  parameter values remain hidden.
+
+The client gets its own OAuth credentials, never your OpenHEXA tokens. On `/account`, you
+can change presets, disconnect a client, forget a workspace token, or revoke active CLI
+sessions immediately. Changes to presets take effect on the next request, including for
+active CLI sessions. Forgetting a token doesn't revoke it in OpenHEXA: if it may have
+leaked, revoke it there too.
+
+## CLI sessions for sandboxed agents
+
+When an AI client has a shell sandbox, it can call `openhexa_create_cli_session` (read-only)
+or `openhexa_request_cli_write_session` (prompts for approval, capped by the workspace's
+preset) to mint a short-lived token pointing `hexa` at the companion's guardrailed
+`/graphql/` proxy. Dataset and file bytes still transfer directly between the sandbox and
+OpenHEXA's storage.
 
 The server's operator can access the tokens it stores. Use a server run by someone you
 trust, or run your own.
@@ -44,5 +62,6 @@ allow that host too. Polars reads the files without any extension.
   instances that keep files on their own disk or in private storage.
 - Each workspace needs its own token.
 - One server serves one OpenHEXA instance.
-- It can't publish datasets, upload files or deploy pipelines: use `hexa` for that.
+- Direct MCP tools don't publish datasets, upload files or deploy code; use `hexa` (with
+  a local `.env` or a companion CLI session) for those workflows.
 - It replaces OpenHEXA's built-in MCP server; don't enable both in the same client.
