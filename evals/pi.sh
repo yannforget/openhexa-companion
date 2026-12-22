@@ -11,13 +11,14 @@ repo=$(dirname "$evals")
 model=$(printf '%s\n' "$@" | sed -n '/^--model$/{n;p;q}')
 model=${model:-$(jq -r '.defaultProvider + "/" + .defaultModel' ~/.pi/agent/settings.json)}
 provider=${model%%/*}
-server=
+server= mcp_file=
 case $config in
   cli-skill) ;;
   mcp-skill) server=companion ;;
+  mcp-codemode) server=companion mcp_file=companion-codemode ;;
   official) server=official ;;
   *)
-    echo "Unknown configuration '$config': cli-skill, mcp-skill or official" >&2
+    echo "Unknown configuration '$config': cli-skill, mcp-skill, mcp-codemode or official" >&2
     exit 2
     ;;
 esac
@@ -37,7 +38,7 @@ if jq -e --arg p "$provider" --argjson soon "$soon" '.[$p].expires // 1e15 < $so
 fi
 jq --arg p "$provider" '{($p): .[$p]}' ~/.pi/agent/auth.json > "$agent/auth.json"
 if [ -n "$server" ]; then
-  cp "$evals/mcp/$server.json" "$agent/mcp.json"
+  cp "$evals/mcp/${mcp_file:-$server}.json" "$agent/mcp.json"
   key="mcp__$server|$(jq -r ".mcpServers.$server.url" "$agent/mcp.json")"
   jq --arg k "$key" '{($k): .[$k]}' ~/.pi/agent/mcp-auth.json > "$agent/mcp-auth.json"
   if jq -e --arg k "$key" --argjson soon "$soon" '.[$k].tokensExpireAt < $soon' \
@@ -73,6 +74,9 @@ case $config in
       -e UV_CACHE_DIR=/root/.cache/uv "$@" --no-mcp --skill /skills/openhexa-cli
     ;;
   mcp-skill) set -- "$@" -e builtin:mcp --skill /skills/openhexa-mcp ;;
+  mcp-codemode)
+    set -- "$@" -e builtin:mcp -e builtin:codemode --skill /skills/openhexa-mcp
+    ;;
   official) set -- "$@" -e builtin:mcp ;;
 esac
 

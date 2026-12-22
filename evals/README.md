@@ -88,6 +88,7 @@ Options after the configuration go to pi: use the same `--model` for a whole ser
 | --- | --- |
 | `cli-skill` | `hexa`, with `.env.eval` as `.env`, and the `openhexa-cli` skill |
 | `mcp-skill` | the local companion MCP server and the `openhexa-mcp` skill |
+| `mcp-codemode` | as `mcp-skill`, with the tools reached through pi's `codemode` scripts |
 | `official` | the official OpenHEXA MCP server of the demo instance |
 
 Models: `openai/gpt-6.2-sol` and `openai/gpt-6.1-terra`.
@@ -97,7 +98,8 @@ with Python 3.13, polars, pandas, pyarrow and duckdb, which the agent is told ab
 sees no file of your machine except the skills, and gets only the credentials it needs:
 the key of the model's provider and, for the MCP configurations, the sign-in of one
 server. Your own skills, extensions and `AGENTS.md` are turned off. Each `mcp/*.json`
-has `"exposure": "direct"`, so that the agent sees the tools as a chat client does.
+has `"exposure": "direct"`, so that the agent sees the tools as a chat client does,
+except `companion-codemode.json`, which tests a harness that calls MCP tools from scripts.
 
 The container shares your machine's network, to reach the local companion server.
 
