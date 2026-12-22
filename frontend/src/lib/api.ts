@@ -5,6 +5,8 @@ export type PresetId = "read_only" | "write";
 export interface PresetInfo {
   id: PresetId;
   label: string;
+  /** One line, shown where the level is chosen. */
+  summary: string;
   description: string;
 }
 

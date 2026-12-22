@@ -797,7 +797,12 @@ async def _read_json_object(request: Request) -> dict[str, Any]:
 
 def _preset_payloads() -> list[dict[str, str]]:
     return [
-        {"id": preset.id.value, "label": preset.label, "description": preset.description}
+        {
+            "id": preset.id.value,
+            "label": preset.label,
+            "summary": preset.summary,
+            "description": preset.description,
+        }
         for preset in PRESETS
     ]
 

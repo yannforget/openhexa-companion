@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { PresetLegend } from "@/components/PresetLegend";
+import { PermissionSelect } from "@/components/PermissionSelect";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -14,8 +14,6 @@ import {
 import { List, ListItem } from "@/components/ui/list";
 import type { ClientGrant, PresetId, PresetInfo, StoredWorkspace } from "@/lib/api";
 import { formatDate } from "@/lib/utils";
-
-const NO_ACCESS = "__none__";
 
 interface ClientsCardProps {
   grants: ClientGrant[];
@@ -86,20 +84,20 @@ export function ClientsCard({
     void saveLevel({ grant, workspace }, "read_only");
   }
 
-  function handleLevelChange(change: LevelChange, value: string) {
+  function handleLevelChange(change: LevelChange, level: PresetId | null) {
     // The selects stay enabled while saving, as disabling one would lose its focus.
     if (busy) return;
-    if (value === "write") {
+    if (level === "write") {
       // Let the menu close first, so that the dialog can return focus to the select.
       window.setTimeout(() => setConfirmWrite(change));
     } else {
-      void saveLevel(change, value === NO_ACCESS ? null : (value as PresetId));
+      void saveLevel(change, level);
     }
   }
 
   return (
     <Card>
-      <CardHeader>
+      <CardHeader className="pb-6">
         <CardTitle ref={titleRef}>Connected clients</CardTitle>
         <CardDescription>
           Choose what each client can access. The permission level applies to{" "}
@@ -118,7 +116,6 @@ export function ClientsCard({
           </p>
         ) : (
           <div>
-            <PresetLegend presets={presets} />
             {grants.map((grant) => {
               const older = isOlder(grant);
               const label = clientLabel(grant);
@@ -127,7 +124,7 @@ export function ClientsCard({
               const listed = workspaces.filter(isListed);
               const others = workspaces.filter((ws) => !isListed(ws));
               return (
-                <div key={grant.id} className="space-y-3 border-b border-border py-6 last:border-b-0 last:pb-0">
+                <div key={grant.id} className="space-y-3 border-b border-border py-6 first:pt-0 last:border-b-0 last:pb-0">
                   <div className="flex items-start justify-between gap-4">
                     <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -165,7 +162,6 @@ export function ClientsCard({
                   ) : (
                     <List>
                       {listed.map((ws) => {
-                        const current = grant.workspaces[ws.slug] ?? NO_ACCESS;
                         return (
                           <ListItem
                             key={ws.slug}
@@ -177,27 +173,14 @@ export function ClientsCard({
                             </div>
                             <div className="flex shrink-0 items-center gap-2 sm:flex-row-reverse">
                               <div className="w-44">
-                                <Select
-                                  value={current}
-                                  onValueChange={(value) =>
-                                    handleLevelChange({ grant, workspace: ws }, value)
-                                  }
-                                >
-                                  <SelectTrigger
-                                    id={selectId(grant, ws)}
-                                    aria-label={`Permission of ${label} for ${ws.name}`}
-                                  >
-                                    <SelectValue />
-                                  </SelectTrigger>
-                                  <SelectContent>
-                                    <SelectItem value={NO_ACCESS}>No access</SelectItem>
-                                    {presets.map((preset) => (
-                                      <SelectItem key={preset.id} value={preset.id}>
-                                        {preset.label}
-                                      </SelectItem>
-                                    ))}
-                                  </SelectContent>
-                                </Select>
+                                <PermissionSelect
+                                  id={selectId(grant, ws)}
+                                  label={`Permission of ${label} for ${ws.name}`}
+                                  presets={presets}
+                                  value={grant.workspaces[ws.slug] ?? null}
+                                  allowNoAccess
+                                  onChange={(level) => handleLevelChange({ grant, workspace: ws }, level)}
+                                />
                               </div>
                               <span role="status" className="text-xs text-muted-foreground">
                                 {savedSelect === selectId(grant, ws) && "Saved"}

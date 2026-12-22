@@ -133,6 +133,8 @@ class PresetInfo:
 
     id: Level
     label: str
+    summary: str
+    """One line, shown where the level is chosen."""
     description: str
 
 
@@ -140,6 +142,7 @@ PRESETS: tuple[PresetInfo, ...] = (
     PresetInfo(
         id=Level.READ_ONLY,
         label="Read-only",
+        summary="View data, files, queries, pipelines and webapps",
         description=(
             "Read access to datasets, files, database tables, saved queries, pipelines and webapps."
         ),
@@ -147,9 +150,11 @@ PRESETS: tuple[PresetInfo, ...] = (
     PresetInfo(
         id=Level.WRITE,
         label="Write",
+        summary="Also publish datasets and webapps, run pipelines, and edit or delete content",
         description=(
-            "Read access, plus creating, updating and deleting datasets, files, webapps and "
-            "pipelines, running pipelines, saving queries and editing docs with the hexa CLI. "
+            "Read access, plus publishing datasets and webapps, uploading files, deploying and "
+            "running pipelines, saving queries, editing docs, and deleting datasets, files, "
+            "webapps and pipelines with the hexa CLI. "
             "Secrets stay hidden unless you approve a request to read them."
         ),
     ),

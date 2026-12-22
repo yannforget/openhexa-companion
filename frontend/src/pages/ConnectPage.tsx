@@ -2,20 +2,13 @@ import { Plus, Trash2 } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Layout } from "@/components/Layout";
-import { PresetLegend } from "@/components/PresetLegend";
+import { PermissionSelect } from "@/components/PermissionSelect";
 import { AccessTokensLink } from "@/components/WorkspaceTokenForm";
 import { Alert, Badge, FormError } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
 import { List, ListItem } from "@/components/ui/list";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import {
   ApiError,
   type ConnectRequestData,
@@ -154,6 +147,9 @@ export function ConnectPage() {
     );
   }
 
+  const grantsWrite =
+    saved.some((ws) => ws.selected && ws.preset === "write") ||
+    rows.some((row) => row.preset === "write");
   const hasSelection = saved.some((ws) => ws.selected) || rows.length > 0;
 
   return (
@@ -229,24 +225,13 @@ export function ConnectPage() {
                               </div>
                             </label>
                             <div className="shrink-0 sm:w-40">
-                              <Select
+                              <PermissionSelect
+                                label={`Permission for ${ws.name}`}
+                                presets={data.presets}
                                 value={ws.preset}
                                 disabled={!ws.selected}
-                                onValueChange={(value) =>
-                                  updateSaved(ws.slug, { preset: value as PresetId })
-                                }
-                              >
-                                <SelectTrigger aria-label={`Permission for ${ws.name}`}>
-                                  <SelectValue />
-                                </SelectTrigger>
-                                <SelectContent>
-                                  {data.presets.map((preset) => (
-                                    <SelectItem key={preset.id} value={preset.id}>
-                                      {preset.label}
-                                    </SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
+                                onChange={(preset) => updateSaved(ws.slug, { preset })}
+                              />
                             </div>
                           </div>
                           {ws.token_rejected && ws.selected && (
@@ -309,26 +294,13 @@ export function ConnectPage() {
                           <Label htmlFor={`preset-${index}`}>Permission</Label>
                           {/* Radix adds a hidden select, which `space-y` would count as a sibling. */}
                           <div>
-                            <Select
+                            <PermissionSelect
+                              id={`preset-${index}`}
+                              label={`Permission for ${row.slug || `workspace ${index + 1}`}`}
+                              presets={data.presets}
                               value={row.preset}
-                              onValueChange={(value) =>
-                                updateRow(index, { preset: value as PresetId })
-                              }
-                            >
-                              <SelectTrigger
-                                id={`preset-${index}`}
-                                aria-label={`Permission for ${row.slug || `workspace ${index + 1}`}`}
-                              >
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent>
-                                {data.presets.map((preset) => (
-                                  <SelectItem key={preset.id} value={preset.id}>
-                                    {preset.label}
-                                  </SelectItem>
-                                ))}
-                              </SelectContent>
-                            </Select>
+                              onChange={(preset) => updateRow(index, { preset })}
+                            />
                           </div>
                         </div>
                         {(saved.length > 0 || rows.length > 1) && (
@@ -358,7 +330,14 @@ export function ConnectPage() {
                   Add another workspace
                 </Button>
 
-                <PresetLegend presets={data.presets} />
+                <div role="status" className="empty:mb-0">
+                  {grantsWrite && (
+                    <p className="text-xs text-muted-foreground">
+                      <strong className="text-foreground">Write:</strong>{" "}
+                      {data.presets.find((preset) => preset.id === "write")?.description}
+                    </p>
+                  )}
+                </div>
 
                 {formError && <FormError>{formError}</FormError>}
 
