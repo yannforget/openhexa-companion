@@ -61,7 +61,7 @@ export function WorkspacesCard({
                       variant="outline"
                       size="sm"
                       disabled={busy}
-                      className="text-destructive border-destructive/30 hover:bg-destructive/5 shrink-0"
+                      className="shrink-0"
                       aria-label={`Remove ${ws.name}`}
                       onClick={() => setConfirmForget(ws)}
                     >

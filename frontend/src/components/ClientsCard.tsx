@@ -142,7 +142,7 @@ export function ClientsCard({
                       variant="outline"
                       size="sm"
                       disabled={busy}
-                      className="text-destructive border-destructive/30 hover:bg-destructive/5"
+                      className="shrink-0"
                       aria-label={`Disconnect ${label}`}
                       onClick={() => setConfirmGrant(grant)}
                     >

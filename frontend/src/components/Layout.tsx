@@ -18,7 +18,7 @@ export function Layout({ title, userEmail, version, onLogout, children }: Layout
 
   return (
     <div className="min-h-screen flex flex-col">
-      <header className="border-b border-border bg-card">
+      <header className="border-t-3 border-b border-t-brand border-b-border bg-card">
         <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center justify-between gap-x-4 gap-y-2 px-6 py-4">
           <div className="flex items-center gap-3">
             <img src="/logo.svg" alt="" className="h-7 w-7" />

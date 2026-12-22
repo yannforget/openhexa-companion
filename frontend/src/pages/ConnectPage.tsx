@@ -167,7 +167,7 @@ export function ConnectPage() {
             your OpenHEXA workspaces on{" "}
             <strong className="text-foreground">{data.openhexa_host}</strong>. Once connected, you will be
             sent back to{" "}
-            <code className="rounded bg-muted px-1 py-0.5 text-xs">{data.redirect_host}</code>.
+            <code className="text-xs font-semibold text-foreground">{data.redirect_host}</code>.
           </p>
 
           <Card>

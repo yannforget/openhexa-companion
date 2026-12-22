@@ -44,7 +44,7 @@ export function CliSessionsCard({
               variant="outline"
               size="sm"
               disabled={busy}
-              className="text-destructive border-destructive/30 hover:bg-destructive/5 shrink-0"
+              className="shrink-0"
               onClick={() => setConfirmAll(true)}
             >
               Revoke all
