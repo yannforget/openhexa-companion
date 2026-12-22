@@ -10,6 +10,7 @@ import zipfile
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -385,7 +386,10 @@ class Service:
 
 @asynccontextmanager
 async def running_service(
-    openhexa_url: str = "https://openhexa.test", transport: httpx2.BaseTransport | None = None
+    openhexa_url: str = "https://openhexa.test",
+    transport: httpx2.BaseTransport | None = None,
+    *,
+    dist_dir: Path | None = None,
 ) -> AsyncGenerator[Service]:
     revoked: set[str] = set()
     config = Config(
@@ -395,7 +399,7 @@ async def running_service(
         database=":memory:",
     )
     store = Store(config.database, config.fernet_key())
-    app = build_app(config, store, transport or fake_openhexa(revoked))
+    app = build_app(config, store, transport or fake_openhexa(revoked), dist_dir=dist_dir)
     try:
         async with (
             app.router.lifespan_context(app),
@@ -639,15 +643,40 @@ async def test_connect_api_rejects_bad_submissions():
 
 
 @pytest.mark.anyio
-async def test_spa_serves_built_frontend_assets():
-    async with running_service() as service:
+async def test_spa_serves_built_frontend_assets(tmp_path: Path):
+    # Mirror every public asset from `frontend/public/` plus a hashed Vite bundle so
+    # the test catches unrouted static files without requiring `npm run build` in CI.
+    public_dir = Path(__file__).resolve().parents[1] / "frontend" / "public"
+    dist = tmp_path / "dist"
+    (dist / "assets").mkdir(parents=True)
+    public_files = sorted(p for p in public_dir.iterdir() if p.is_file())
+    for src in public_files:
+        (dist / src.name).write_bytes(src.read_bytes())
+    (dist / "assets" / "app.js").write_text("console.log('ok');", encoding="utf-8")
+    (dist / "assets" / "app.css").write_text("body {}", encoding="utf-8")
+    links = "\n".join(f'<link href="/{p.name}" />' for p in public_files)
+    (dist / "index.html").write_text(
+        f"<!doctype html><html><head>{links}"
+        '<script type="module" src="/assets/app.js"></script>'
+        '<link rel="stylesheet" href="/assets/app.css" />'
+        "</head><body></body></html>",
+        encoding="utf-8",
+    )
+
+    async with running_service(dist_dir=dist) as service:
         page = await service.http.get("/account")
         assert page.status_code == 200, page.text
         assets = re.findall(r'(?:href|src)="(/[^"?]+)"', page.text)
         responses = [await service.http.get(path) for path in assets]
 
-    assert assets
+    assert sorted(assets) == sorted(
+        [*(f"/{p.name}" for p in public_files), "/assets/app.js", "/assets/app.css"]
+    )
     assert all(response.status_code == 200 for response in responses)
+
+    async with running_service(dist_dir=tmp_path / "missing") as service:
+        missing = await service.http.get("/account")
+        assert missing.status_code == 503
 
 
 @pytest.mark.anyio

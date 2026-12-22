@@ -10,6 +10,7 @@ Routes served by `build_app()`:
 """
 
 from importlib.metadata import version
+from pathlib import Path
 
 import httpx2
 from mcp.server.auth.handlers.metadata import MetadataHandler
@@ -49,7 +50,11 @@ installed, tell the user once.\
 
 
 def build_app(
-    config: Config, store: Store, http_transport: httpx2.BaseTransport | None = None
+    config: Config,
+    store: Store,
+    http_transport: httpx2.BaseTransport | None = None,
+    *,
+    dist_dir: Path | None = None,
 ) -> Starlette:
     """Build the application serving one OpenHEXA instance.
 
@@ -59,6 +64,7 @@ def build_app(
         config: Settings of the deployment.
         store: Where clients, grants and tokens are kept.
         http_transport: Replaces the HTTP transport to OpenHEXA, for tests.
+        dist_dir: Overrides the built frontend directory, for tests.
     """
     clients = ClientRegistrationOptions(enabled=True)
     revocation = RevocationOptions(enabled=True)
@@ -105,5 +111,5 @@ def build_app(
         ),
     )
     app.router.routes.extend(GraphQLProxy(config, store, http_transport).routes())
-    app.router.routes.extend(build_web_routes(config, store, http_transport))
+    app.router.routes.extend(build_web_routes(config, store, http_transport, dist_dir=dist_dir))
     return app
