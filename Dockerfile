@@ -16,7 +16,7 @@ WORKDIR /app
 # Dependencies first, so code changes don't reinstall them.
 COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --extra server --no-install-project
-COPY README.md ./
+COPY LICENSE README.md ./
 COPY src ./src
 COPY --from=frontend /frontend/dist ./src/openhexa/companion/server/static/app
 RUN uv sync --locked --extra server
