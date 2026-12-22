@@ -72,7 +72,7 @@ approval first.
    workspaces you have already added, and choose a permission for each one. You can change
    this later on the [account page](https://openhexa-companion.fly.dev/account).
 
-   ![The connect page, with two workspaces selected and a permission set for each](docs/images/connect-client.png)
+   ![The connect page, with two workspaces selected and a permission set for each](https://raw.githubusercontent.com/yannforget/openhexa-companion/main/docs/images/connect-client.png)
 
 3. If the client runs code in a cloud sandbox, allow the sandbox to reach the Companion
    server (`openhexa-companion.fly.dev`) and your OpenHEXA storage host
