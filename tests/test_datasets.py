@@ -1,6 +1,7 @@
 """Dataset operations, signed file URLs and content-type guessing."""
 
 import json
+import re
 import uuid
 from collections.abc import Callable
 from pathlib import Path
@@ -198,7 +199,8 @@ def test_find_shared_dataset_and_version_again(client: Client):
 
 @pytest.mark.workspace
 def test_unknown_version_lists_valid_names(client: Client):
-    with pytest.raises(NotFoundError, match="'v3'"):
+    latest = client.datasets.get(SHARED_DATASET).latest_version
+    with pytest.raises(NotFoundError, match=re.escape(f"'{latest}'")):
         client.datasets.get_version(SHARED_DATASET, "no-such-version")
 
 
