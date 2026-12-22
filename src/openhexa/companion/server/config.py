@@ -140,17 +140,16 @@ PRESETS: tuple[PresetInfo, ...] = (
         id=Level.READ_ONLY,
         label="Read-only",
         description=(
-            "Can read datasets, files, database tables, saved queries, pipelines and webapps. "
-            "Can't change anything."
+            "Read access to datasets, files, database tables, saved queries, pipelines and webapps."
         ),
     ),
     PresetInfo(
         id=Level.WRITE,
         label="Write",
         description=(
-            "Can also add, change and delete datasets, files, webapps and pipelines, run "
-            "pipelines, save queries and edit docs. Only applies to the hexa command. "
-            "Passwords and keys stay hidden unless you approve sharing them."
+            "Read access, plus creating, updating and deleting datasets, files, webapps and "
+            "pipelines, running pipelines, saving queries and editing docs with the hexa CLI. "
+            "Secrets stay hidden unless you approve a request to read them."
         ),
     ),
 )

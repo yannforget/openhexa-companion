@@ -32,7 +32,7 @@ export function WorkspaceTokenForm({
       setSlug("");
       setToken("");
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Request failed. Try again.");
+      setError(err instanceof ApiError ? err.message : "Could not check the token. Try again.");
     } finally {
       setSubmitting(false);
     }

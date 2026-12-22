@@ -27,7 +27,7 @@ export function AccountPage() {
   useEffect(() => {
     fetchAccount()
       .then(setAccount)
-      .catch((err) => setError(err instanceof ApiError ? err.message : "Failed to load account."));
+      .catch((err) => setError(err instanceof ApiError ? err.message : "Could not load your account."));
   }, []);
 
   async function runAction(action: () => Promise<AccountData>) {
@@ -51,8 +51,9 @@ export function AccountPage() {
     >
       {account && (
         <p className="text-sm text-muted-foreground">
-          Give AI clients guardrailed access to your OpenHEXA workspaces on{" "}
-          <strong className="text-foreground">{account.config.openhexa_host}</strong>.
+          Connect AI clients such as Claude or ChatGPT to your OpenHEXA workspaces on{" "}
+          <strong className="text-foreground">{account.config.openhexa_host}</strong> and manage their
+          access.
         </p>
       )}
 

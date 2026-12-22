@@ -23,7 +23,7 @@ export function ApprovePage() {
 
   useEffect(() => {
     if (!requestId) {
-      setError("Missing approval request ID.");
+      setError("This link is incomplete. Run the command again in your terminal to create a new one.");
       setLoading(false);
       return;
     }
@@ -48,7 +48,7 @@ export function ApprovePage() {
       }
     } catch (err) {
       setData(null);
-      setError(err instanceof ApiError ? err.message : "Failed to load approval request.");
+      setError(err instanceof ApiError ? err.message : "Could not load the approval request.");
     }
   }
 
@@ -59,14 +59,14 @@ export function ApprovePage() {
       const result = await submitApprove(requestId, action);
       setDecision(result.status);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Failed to record decision.");
+      setError(err instanceof ApiError ? err.message : "Could not save your answer. Try again.");
     } finally {
       setSubmitting(false);
     }
   }
 
   return (
-    <Layout title="Approve connection secret pull">
+    <Layout title="Approve access to secrets">
       {loading && <p className="text-sm text-muted-foreground">Loading approval request…</p>}
 
       {error && <Alert>{error}</Alert>}
@@ -74,10 +74,10 @@ export function ApprovePage() {
       {data && !data.authenticated && (
         <Card>
           <CardHeader>
-            <CardTitle>Sign in to see this request</CardTitle>
+            <CardTitle>Sign in to view this request</CardTitle>
             <CardDescription>
-              Enter the slug or address of any of your workspaces and its token. You'll find your
-              tokens in OpenHEXA, under <AccessTokensLink openhexaUrl={data.openhexa_url ?? ""} />.
+              Enter the slug or address of one of your workspaces and its token, which you can find in
+              OpenHEXA under <AccessTokensLink openhexaUrl={data.openhexa_url ?? ""} />.
               Requests expire after 10 minutes.
             </CardDescription>
           </CardHeader>
@@ -96,35 +96,35 @@ export function ApprovePage() {
       {data?.authenticated && (
         <Card>
           <CardHeader>
-            <CardTitle>Allow one-time secret read?</CardTitle>
+            <CardTitle>Allow access to the secrets of this connection?</CardTitle>
             <CardDescription>
               Signed in as <strong className="text-foreground">{data.user_email}</strong>.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
             <p className="text-sm text-muted-foreground">
-              <strong className="text-foreground">{data.client_name}</strong> is requesting secret
-              values for connection{" "}
+              <strong className="text-foreground">{data.client_name}</strong> is asking to read
+              the secret values of the connection{" "}
               <code className="rounded bg-muted px-1.5 py-0.5 text-xs text-foreground">
                 {data.connection}
               </code>{" "}
-              in workspace{" "}
+              in the
+              workspace{" "}
               <code className="rounded bg-muted px-1.5 py-0.5 text-xs text-foreground">
                 {data.workspace}
               </code>
-              . This approval can only be used once and does not expose your OpenHEXA workspace
-              token.
+              , such as passwords. Only approve this if you were expecting the request.
             </p>
 
             {decision ? (
               <p className="text-sm font-medium text-foreground">
                 {decision === "approved"
-                  ? "Approved — return to your terminal and close this tab."
-                  : "Denied — return to your terminal and close this tab."}
+                  ? "Request approved. You can close this tab and return to your terminal."
+                  : "Request denied. You can close this tab and return to your terminal."}
               </p>
             ) : minutesLeft === 0 ? (
               <p className="text-sm font-medium text-foreground">
-                This request has expired. Run the command again in your terminal.
+                This request has expired. Run the command again in your terminal to create a new one.
               </p>
             ) : (
               <div className="flex flex-wrap items-center justify-end gap-2">

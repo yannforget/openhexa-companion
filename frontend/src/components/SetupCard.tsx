@@ -15,39 +15,38 @@ export function SetupCard({ mcpUrl, skillUrl }: SetupCardProps) {
       <CardHeader>
         <CardTitle>Connect an AI client</CardTitle>
         <CardDescription>
-          Connect once over OAuth. Clients receive short-lived tokens, never your raw OpenHEXA
-          workspace tokens.
+          Your OpenHEXA workspace tokens are stored encrypted on this server and are never shared with
+          the clients you connect.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4 text-sm">
         <ol className="list-decimal space-y-3 pl-5">
           <li>
-            Add a remote MCP server (connector / integration) with this URL:
+            Add a remote MCP server, often called a connector, to your AI client with this URL:
             <CopyValue value={mcpUrl} />
             <p className="mt-1 text-xs text-muted-foreground">
-              Uses Streamable HTTP and OAuth — no API key to enter.
+              You will be asked to sign in, so no API key is needed.
             </p>
           </li>
           <li>
-            Approve access on the connect page by entering your workspace slug, token and
-            permission preset.
+            Sign in from your AI client, then select the workspaces you want to give it access to.
           </li>
           <li>
-            Optional: if your app runs code in the cloud, allow these hosts in its network settings.
-            On a Team or Enterprise plan, an admin may need to do it.
+            If your AI client runs code in a cloud sandbox, allow the sandbox to connect to the
+            following hosts. On Team and Enterprise plans, this is usually done by an admin.
             <CopyValue value={new URL(mcpUrl).hostname} />
             <p className="mt-1 text-xs text-muted-foreground">
-              To use the <code>hexa</code> command.
+              Required to run <code>hexa</code> commands.
             </p>
             <CopyValue value={DEFAULT_STORAGE_HOST} />
             <p className="mt-1 text-xs text-muted-foreground">
-              To read dataset files. If your OpenHEXA stores files elsewhere, allow that host
-              instead.
+              Required to read dataset files. Some OpenHEXA instances store their files on a different
+              host.
             </p>
           </li>
         </ol>
         <p className="text-xs text-muted-foreground">
-          For best results, install the{" "}
+          We also recommend installing the{" "}
           <a
             href={skillUrl}
             target="_blank"
@@ -56,8 +55,7 @@ export function SetupCard({ mcpUrl, skillUrl }: SetupCardProps) {
           >
             openhexa-companion skill
           </a>
-          . Tokens are stored encrypted on this server; revoke them in OpenHEXA when no longer
-          needed.
+          , which helps AI clients work with OpenHEXA.
         </p>
       </CardContent>
     </Card>

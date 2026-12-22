@@ -26,13 +26,15 @@ export function CliCallbackPage() {
       {error && (
         <Alert>
           {error === "access_denied"
-            ? "Authorization was cancelled. You can close this tab."
-            : `Authorization failed: ${error}`}
+            ? "The login was cancelled. You can close this tab."
+            : `The login failed: ${error}`}
         </Alert>
       )}
 
       {!error && !payload && (
-        <Alert>Missing authorization code. Run `hexa auth login` again from your terminal.</Alert>
+        <Alert>
+          The authorization code is missing. Run <code>hexa auth login</code> again from your terminal.
+        </Alert>
       )}
 
       {payload && (
@@ -40,9 +42,9 @@ export function CliCallbackPage() {
           <CardHeader>
             <CardTitle>Paste this code into your terminal</CardTitle>
             <CardDescription>
-              Copy the one-time authorization code below and paste it into the waiting{" "}
-              <code className="text-xs">hexa auth login</code> prompt. It expires in 5 minutes and
-              can only be used once.
+              Copy this code and paste it into the terminal where you ran{" "}
+              <code className="text-xs">hexa auth login</code>. It can be used once and expires after 5
+              minutes.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
@@ -56,7 +58,7 @@ export function CliCallbackPage() {
               </Button>
             </div>
             <p className="text-xs text-muted-foreground">
-              Once your terminal confirms login, you can close this tab.
+              You can close this tab once your terminal confirms the login.
             </p>
           </CardContent>
         </Card>

@@ -44,22 +44,21 @@ export function ClientsCard({
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Connected AI clients</CardTitle>
+        <CardTitle>Connected clients</CardTitle>
         <CardDescription>
-          Direct MCP tools are always read-only. Choose the permission level each client may use for{" "}
-          <code className="text-xs">hexa</code> CLI sessions per workspace. Changes apply
-          immediately, including to active CLI sessions.
+          Choose what each client can access. The permission level applies to{" "}
+          <code className="text-xs">hexa</code> commands, as MCP tools are always read-only, and changes
+          take effect immediately.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         {grants.length === 0 ? (
           <p className="text-sm text-muted-foreground">
-            No AI client is connected yet. Connect one using the URL above to manage its workspace
-            permissions here.
+            No clients are connected yet. Once you connect one, you can manage its access here.
           </p>
         ) : workspaces.length === 0 ? (
           <p className="text-sm text-muted-foreground">
-            Add a workspace below to grant your connected clients access.
+            Add a workspace below to give your connected clients access to it.
           </p>
         ) : (
           <div className="space-y-4">
@@ -130,7 +129,7 @@ export function ClientsCard({
       <ConfirmDialog
         open={confirmGrant !== null}
         title={`Disconnect ${confirmGrant?.name ?? ""}?`}
-        description="It will lose access to all workspaces and every active CLI session it minted will stop working immediately."
+        description="This client will immediately lose access to your workspaces, and its active CLI sessions will be revoked."
         confirmLabel="Disconnect"
         busy={busy}
         onOpenChange={(open) => {

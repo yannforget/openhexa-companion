@@ -32,14 +32,14 @@ export function WorkspacesCard({
           <CardHeader>
             <CardTitle>Workspaces</CardTitle>
             <CardDescription>
-              Workspaces whose token you gave the companion. <em>Forget</em> removes the stored
-              token and revokes active CLI sessions, but does not revoke the token in OpenHEXA.
+              Workspaces you have added to Companion. Removing a workspace deletes its token from this
+              server and revokes its active CLI sessions, but the token remains valid in OpenHEXA.
             </CardDescription>
           </CardHeader>
           <CardContent>
             {workspaces.length === 0 ? (
               <p className="text-sm text-muted-foreground">
-                You have not added any workspace token yet.
+                You haven't added any workspaces yet.
               </p>
             ) : (
               <ul className="divide-y divide-border rounded-md border border-border">
@@ -52,7 +52,7 @@ export function WorkspacesCard({
                       <span className="font-medium">{ws.name}</span>
                       <code className="text-xs text-muted-foreground">{ws.slug}</code>
                       {ws.token_rejected && (
-                        <Badge variant="destructive">Token rejected — replace below</Badge>
+                        <Badge variant="destructive">Token rejected, replace it below</Badge>
                       )}
                     </div>
                     <Button
@@ -63,7 +63,7 @@ export function WorkspacesCard({
                       className="text-destructive border-destructive/30 hover:bg-destructive/5"
                       onClick={() => setConfirmForget(ws)}
                     >
-                      Forget
+                      Remove
                     </Button>
                   </li>
                 ))}
@@ -77,8 +77,8 @@ export function WorkspacesCard({
         <CardHeader>
           <CardTitle>{signedIn ? "Add a workspace or replace a token" : "Sign in"}</CardTitle>
           <CardDescription>
-            Enter the slug or address of a workspace and its token. You'll find your tokens in
-            OpenHEXA, under <AccessTokensLink openhexaUrl={openhexaUrl} />.
+            Enter the slug or address of a workspace and its token, which you can find in OpenHEXA
+            under <AccessTokensLink openhexaUrl={openhexaUrl} />.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -92,9 +92,9 @@ export function WorkspacesCard({
 
       <ConfirmDialog
         open={confirmForget !== null}
-        title={`Forget ${confirmForget?.name ?? ""}?`}
-        description="Your connected AI clients will lose access to this workspace and its active CLI sessions will be revoked."
-        confirmLabel="Forget"
+        title={`Remove ${confirmForget?.name ?? ""}?`}
+        description="Connected clients will lose access to this workspace, and its active CLI sessions will be revoked."
+        confirmLabel="Remove"
         busy={busy}
         onOpenChange={(open) => {
           if (!open) setConfirmForget(null);

@@ -51,7 +51,7 @@ export function ConnectPage() {
 
   useEffect(() => {
     if (!requestId) {
-      setError("Missing connection request ID. Go back to your client and connect again.");
+      setError("This link is incomplete. Go back to your client and connect again.");
       setLoading(false);
       return;
     }
@@ -72,7 +72,7 @@ export function ConnectPage() {
         );
       })
       .catch((err) => {
-        setError(err instanceof ApiError ? err.message : "Failed to load connection request.");
+        setError(err instanceof ApiError ? err.message : "Could not load the connection request.");
       })
       .finally(() => setLoading(false));
   }, [requestId]);
@@ -113,7 +113,7 @@ export function ConnectPage() {
       const result = await submitConnect({ request: data.request_id, action: "cancel" });
       window.location.assign(result.redirect_url);
     } catch (err) {
-      setFormError(err instanceof ApiError ? err.message : "Could not cancel request.");
+      setFormError(err instanceof ApiError ? err.message : "Could not cancel the request.");
       setSubmitting(false);
     }
   }
@@ -146,32 +146,30 @@ export function ConnectPage() {
       {data && (
         <>
           <p className="text-sm text-muted-foreground">
-            <strong className="text-foreground">{data.client_name}</strong> is requesting access to
+            <strong className="text-foreground">{data.client_name}</strong> is asking for access to
             your OpenHEXA workspaces on{" "}
-            <strong className="text-foreground">{data.openhexa_host}</strong>. After you connect,
-            you will return to{" "}
+            <strong className="text-foreground">{data.openhexa_host}</strong>. Once connected, you will be
+            sent back to{" "}
             <code className="rounded bg-muted px-1 py-0.5 text-xs">{data.redirect_host}</code>.
           </p>
 
           <Card>
             <CardHeader>
-              <CardTitle>Workspaces & permissions</CardTitle>
+              <CardTitle>Workspaces and permissions</CardTitle>
               <CardDescription>
                 {saved.length > 0 ? (
                   <>
                     Signed in as <strong className="text-foreground">{data.session?.user_email}</strong>.
-                    Choose which saved workspaces to share with this client, or add a new workspace
-                    token. You'll find your tokens in OpenHEXA, under{" "}
+                    Select the workspaces you want to share with this client, or add another one with its
+                    token, which you can find in OpenHEXA under{" "}
                     <AccessTokensLink openhexaUrl={data.openhexa_url} />.
                   </>
                 ) : (
                   <>
-                    Enter the slug or address of each workspace, its token and a permission level.
-                    You'll find your tokens in OpenHEXA, under{" "}
-                    <AccessTokensLink openhexaUrl={data.openhexa_url} />. Direct
-                    MCP tools are always read-only; this level controls what{" "}
-                    <code className="text-xs">hexa</code> CLI sessions may modify. You can adjust
-                    levels or revoke access anytime on your account page.
+                    Enter the slug or address of each workspace you want to share and its token, which you
+                    can find in OpenHEXA under{" "}
+                    <AccessTokensLink openhexaUrl={data.openhexa_url} />. You can change permissions or
+                    revoke access later from your account page.
                   </>
                 )}
               </CardDescription>
@@ -280,7 +278,7 @@ export function ConnectPage() {
                           />
                         </div>
                         <div className="space-y-1">
-                          <Label htmlFor={`preset-${index}`}>Preset</Label>
+                          <Label htmlFor={`preset-${index}`}>Permission</Label>
                           <Select
                             value={row.preset}
                             onValueChange={(value) =>
@@ -304,7 +302,7 @@ export function ConnectPage() {
                             type="button"
                             variant="ghost"
                             size="icon"
-                            aria-label="Remove workspace row"
+                            aria-label="Remove this workspace"
                             onClick={() => removeRow(index)}
                           >
                             <Trash2 className="h-4 w-4 text-muted-foreground" />
@@ -349,20 +347,19 @@ export function ConnectPage() {
           </Card>
 
           <p className="text-xs text-muted-foreground">
-            OpenHEXA Companion stores your workspace tokens encrypted and never exposes them to the
-            client.
+            Your workspace tokens are stored encrypted on this server and are never shared with the client.
           </p>
 
           {!isLocalClient(data.redirect_host) && (
             <p className="text-xs text-muted-foreground">
-              If this app runs code in the cloud, allow{" "}
+              If this client runs code in a cloud sandbox, allow the sandbox to connect to{" "}
               <code className="text-foreground">{window.location.hostname}</code> and{" "}
-              <code className="text-foreground">{DEFAULT_STORAGE_HOST}</code> in its network
-              settings. You'll find these on your{" "}
+              <code className="text-foreground">{DEFAULT_STORAGE_HOST}</code>. These hosts are also
+              listed on your{" "}
               <a href="/account" target="_blank" className="text-primary underline underline-offset-4">
                 account page
-              </a>{" "}
-              too.
+              </a>
+              .
             </p>
           )}
         </>

@@ -38,7 +38,14 @@ from starlette.responses import (
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from openhexa.companion import Client, OpenHexaError, User
+from openhexa.companion import (
+    APIError,
+    AuthenticationError,
+    Client,
+    NotFoundError,
+    OpenHexaError,
+    User,
+)
 from openhexa.companion.server.config import DEFAULT_LEVEL, PRESETS, SKILL_URL, Config, Level
 from openhexa.companion.server.store import (
     SESSION_LIFETIME,
@@ -54,6 +61,7 @@ from openhexa.companion.transport import format_options
 SESSION_COOKIE = "companion_session"
 logger = logging.getLogger(__name__)
 MAX_WORKSPACES = 20
+EXPIRED_CONNECT_REQUEST = "This connection request has expired or doesn't exist. Go back to your client and connect again."
 # Headers on every JSON API response: never cache tokens or account state.
 API_HEADERS = {
     "Cache-Control": "no-store",
@@ -103,14 +111,10 @@ def build_web_routes(
         request_id = request.query_params.get("request", "")
         pending = await anyio.to_thread.run_sync(store.get_pending, request_id)
         if pending is None:
-            raise ApiError(
-                "This connection request is unknown or has expired. "
-                "Go back to your AI client and connect again.",
-                status=404,
-            )
+            raise ApiError(EXPIRED_CONNECT_REQUEST, status=404)
         client_info = await anyio.to_thread.run_sync(store.get_client, pending.client_id)
         if client_info is None:
-            raise ApiError("This connection request is unknown or has expired.", status=404)
+            raise ApiError(EXPIRED_CONNECT_REQUEST, status=404)
         client_name, _ = _client_display(client_info)
         params = AuthorizationParams.model_validate_json(pending.params)
         _session_id, session = await _current_session(request, store, session_key)
@@ -140,11 +144,7 @@ def build_web_routes(
         request_id = _str_field(body, "request")
         pending = await anyio.to_thread.run_sync(store.get_pending, request_id)
         if pending is None:
-            raise ApiError(
-                "This connection request is unknown or has expired. "
-                "Go back to your AI client and connect again.",
-                status=404,
-            )
+            raise ApiError(EXPIRED_CONNECT_REQUEST, status=404)
         params = AuthorizationParams.model_validate_json(pending.params)
 
         def redirect_url(**result: str) -> str:
@@ -163,7 +163,7 @@ def build_web_routes(
         if reused_rows:
             if session is None:
                 raise ApiError(
-                    "Your account session has expired. Enter workspace tokens to connect.",
+                    "Your session has expired. Reload this page and enter your workspace tokens again.",
                     status=401,
                 )
             saved_slugs = {
@@ -172,7 +172,10 @@ def build_web_routes(
             }
             for slug, level in reused_rows:
                 if slug not in saved_slugs:
-                    raise ApiError(f"Workspace '{slug}' is not saved on your account.")
+                    raise ApiError(
+                        f"Workspace '{slug}' is no longer saved on your account. Reload this "
+                        "page and try again."
+                    )
                 reused_slugs.append(slug)
                 levels[slug] = level
 
@@ -183,8 +186,8 @@ def build_web_routes(
             )
             if reused_rows and session is not None and owner.id != session.user_id:
                 raise ApiError(
-                    "The new workspace token belongs to a different OpenHEXA user than your "
-                    "saved workspaces. All tokens must be your own."
+                    "The new token belongs to a different OpenHEXA user than your saved "
+                    "workspaces. Use a token from your own account."
                 )
             user_id, user_email = owner.id, owner.email
             levels.update(new_levels)
@@ -207,7 +210,7 @@ def build_web_routes(
         except ValueError as err:
             raise ApiError(str(err)) from None
         if code is None:
-            raise ApiError("This connection request has expired.", status=404)
+            raise ApiError(EXPIRED_CONNECT_REQUEST, status=404)
         # Sign the browser into `/account` so the user can adjust levels or revoke sessions.
         session_id = await anyio.to_thread.run_sync(store.create_session, user_id, user_email)
         response = _json_ok({"redirect_url": redirect_url(code=code)})
@@ -415,7 +418,7 @@ def build_web_routes(
         )
         if info is None:
             raise ApiError(
-                "This approval request is unknown, expired, or belongs to another account.",
+                "This approval request has expired, doesn't exist or belongs to another account.",
                 status=404,
             )
         return _json_ok(
@@ -443,7 +446,9 @@ def build_web_routes(
             lambda: store.decide_secret_request(request_id, session.user_id, approved=approved)
         )
         if not updated:
-            raise ApiError("This approval request has expired or was already handled.", status=404)
+            raise ApiError(
+                "This approval request has expired or has already been answered.", status=404
+            )
         return _json_ok({"status": "approved" if approved else "denied"})
 
     async def spa_home(_request: Request) -> Response:
@@ -560,7 +565,7 @@ async def _require_session(
     _check_origin(request, allowed_origin)
     _session_id, session = await _current_session(request, store, session_key)
     if session is None:
-        raise ApiError("Sign in with a workspace token to manage your account.", status=401)
+        raise ApiError("Your session has expired. Sign in again to continue.", status=401)
     return session
 
 
@@ -646,8 +651,20 @@ def _verify_token(
         try:
             info = client.get_workspace()
             user = client.get_user()
+        except AuthenticationError as err:
+            raise ApiError(
+                f"OpenHEXA rejected the token for workspace '{slug}'. It may have expired or been "
+                "revoked, so try copying it again from Account → Access tokens."
+            ) from err
+        except NotFoundError as err:
+            raise ApiError(
+                f"Workspace '{slug}' was not found. Check the slug, and that the token gives "
+                "access to this workspace."
+            ) from err
+        except APIError as err:
+            raise ApiError(f"{err}. Try again in a few minutes.") from err
         except OpenHexaError as err:
-            raise ApiError(f"Workspace '{slug}': {err}") from err
+            raise ApiError(f"Could not check the token for workspace '{slug}'. {err}") from err
     return user, NewWorkspace(info.slug, info.name, token)
 
 
@@ -663,8 +680,8 @@ def _verify_rows(
         owner, workspace = _verify_token(config, http_transport, slug, token)
         if user is not None and owner.id != user.id:
             raise ApiError(
-                f"The token for workspace '{slug}' belongs to another OpenHEXA user "
-                "than the other tokens. All tokens must be your own."
+                f"The token for workspace '{slug}' belongs to a different OpenHEXA user than "
+                "the other tokens. Use tokens from your own account."
             )
         user = owner
         workspaces.append(workspace)
@@ -692,16 +709,16 @@ def _parse_connect_rows(
             if not slug:
                 raise ApiError("Select a workspace slug to reuse.")
             if slug in seen:
-                raise ApiError("Each workspace can only be entered once.")
+                raise ApiError(f"Workspace '{slug}' is listed more than once.")
             seen.add(slug)
             reused_rows.append((slug, _parse_level(item.get("preset", DEFAULT_LEVEL.value))))
             continue
         if not slug and not token:
             continue
         if not slug or not token:
-            raise ApiError("Enter both a workspace slug and a token for each row.")
+            raise ApiError("Enter both a slug and a token for each workspace.")
         if slug in seen:
-            raise ApiError("Each workspace can only be entered once.")
+            raise ApiError(f"Workspace '{slug}' is listed more than once.")
         seen.add(slug)
         level = _parse_level(item.get("preset", DEFAULT_LEVEL.value))
         new_rows.append((slug, token, level))
@@ -726,7 +743,7 @@ def _parse_workspace_levels(raw_map: Any) -> dict[str, Level | None]:
 def _client_display(raw_info: str) -> tuple[str, str]:
     """Return `(client_name, redirect_hosts)` from stored OAuth client JSON."""
     client = OAuthClientInformationFull.model_validate_json(raw_info)
-    name = client.client_name or "An unnamed application"
+    name = client.client_name or "An unnamed client"
     hosts = ", ".join(sorted({urlsplit(str(uri)).netloc for uri in client.redirect_uris or []}))
     return name, hosts
 

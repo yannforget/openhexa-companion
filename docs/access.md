@@ -28,7 +28,8 @@ Companion server's GraphQL proxy:
   pipelines, and deleting items.
 
 Raw database passwords, webhook URLs, connection secrets, and pipeline parameter values
-stay hidden through the proxy at every level.
+stay hidden through the proxy at every level. `hexa` can read the secrets of a connection
+only after you approve the request in your browser, once per request.
 
 ## Managing workspaces, devices, and sessions
 
@@ -43,8 +44,8 @@ Visit your Companion server's account page (for example
 
 Connected clients that aren't used for 30 days must sign in again.
 
-Forgetting a workspace token in Companion deletes it from the server, but does not
-revoke it in OpenHEXA. If a token may have leaked, revoke it in OpenHEXA as well.
+Removing a workspace deletes its token from the Companion server, but does not revoke it
+in OpenHEXA. If a token may have leaked, revoke it in OpenHEXA as well.
 
 ## Trust and data handling
 

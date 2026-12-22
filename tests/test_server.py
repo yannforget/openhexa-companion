@@ -634,9 +634,9 @@ async def test_connect_api_rejects_bad_submissions():
         assert unknown.status_code == 404
         assert cross_origin.status_code == 403
         assert mixed.status_code == 400
-        assert "belongs to another OpenHEXA user" in mixed.json()["error"]
+        assert "belongs to a different OpenHEXA user" in mixed.json()["error"]
         assert wrong.status_code == 400
-        assert "Workspace 'stock' not found" in wrong.json()["error"]
+        assert "Workspace 'stock' was not found" in wrong.json()["error"]
         assert "alice-cases" not in mixed.text + wrong.text
         assert spa.headers["X-Frame-Options"] == "DENY"
         assert "script-src 'self';" in spa.headers["Content-Security-Policy"]

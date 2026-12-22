@@ -28,8 +28,8 @@ export function CliSessionsCard({
           <div className="space-y-1.5">
             <CardTitle>Active CLI sessions</CardTitle>
             <CardDescription>
-              Short-lived tokens minted by AI agents for running <code className="text-xs">hexa</code>{" "}
-              against the guardrailed proxy.
+              Temporary sessions used by clients to run <code className="text-xs">hexa</code> commands,
+              valid for 2 hours.
             </CardDescription>
           </div>
           {sessions.length > 1 && (
@@ -48,7 +48,7 @@ export function CliSessionsCard({
       </CardHeader>
       <CardContent>
         {sessions.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No active CLI sessions.</p>
+          <p className="text-sm text-muted-foreground">There are no active CLI sessions.</p>
         ) : (
           <ul className="divide-y divide-border rounded-md border border-border">
             {sessions.map((item) => (
