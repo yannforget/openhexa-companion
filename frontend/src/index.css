@@ -20,6 +20,8 @@
   --color-ring: var(--color-blue-600);
   /* Brand pink, for accents only: white text on it is hard to read. */
   --color-brand: #ec4899;
+  /* Tailwind's list without Liberation Mono and Courier New, which clash with Inter. */
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
 @layer base {
