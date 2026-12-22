@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { PermissionSelect } from "@/components/PermissionSelect";
+import { WorkspaceName } from "@/components/WorkspaceName";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -165,12 +166,9 @@ export function ClientsCard({
                         return (
                           <ListItem
                             key={ws.slug}
-                            className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3"
+                            className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3"
                           >
-                            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
-                              <span className="font-medium">{ws.name}</span>
-                              <code className="text-xs wrap-anywhere text-muted-foreground">{ws.slug}</code>
-                            </div>
+                            <WorkspaceName name={ws.name} slug={ws.slug} />
                             <div className="flex shrink-0 items-center gap-2 sm:flex-row-reverse">
                               <div className="w-44">
                                 <PermissionSelect

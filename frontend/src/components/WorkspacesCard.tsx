@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
+import { WorkspaceName } from "@/components/WorkspaceName";
 import { AccessTokensLink, WorkspaceTokenForm } from "@/components/WorkspaceTokenForm";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/dialog";
@@ -47,13 +47,11 @@ export function WorkspacesCard({
               <List>
                 {workspaces.map((ws) => (
                   <ListItem key={ws.slug} className="flex items-center justify-between gap-3">
-                    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-                      <span className="font-medium">{ws.name}</span>
-                      <code className="text-xs wrap-anywhere text-muted-foreground">{ws.slug}</code>
-                      {ws.token_rejected && (
-                        <Badge variant="destructive">Token rejected</Badge>
-                      )}
-                    </div>
+                    <WorkspaceName
+                      name={ws.name}
+                      slug={ws.slug}
+                      tokenRejected={ws.token_rejected}
+                    />
                     <Button
                       type="button"
                       variant="outline"

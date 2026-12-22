@@ -61,7 +61,7 @@ export function CliSessionsCard({
             {sessions.map((item) => (
               <ListItem key={item.id} className="flex items-center justify-between gap-3">
                 <div className="min-w-0 space-y-1">
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
                     <span className="font-medium">{item.workspace}</span>
                     <span className="text-xs text-muted-foreground">via {item.client_name}</span>
                   </div>

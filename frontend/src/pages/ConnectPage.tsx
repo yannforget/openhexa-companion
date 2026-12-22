@@ -3,8 +3,9 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Layout } from "@/components/Layout";
 import { PermissionSelect } from "@/components/PermissionSelect";
+import { WorkspaceName } from "@/components/WorkspaceName";
 import { AccessTokensLink } from "@/components/WorkspaceTokenForm";
-import { Alert, Badge, FormError } from "@/components/ui/badge";
+import { Alert, FormError } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
@@ -214,15 +215,11 @@ export function ConnectPage() {
                                 onChange={(e) => updateSaved(ws.slug, { selected: e.target.checked })}
                                 className="h-4 w-4 shrink-0 accent-primary"
                               />
-                              <div className="min-w-0 space-y-1">
-                                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                                  <span className="font-medium">{ws.name}</span>
-                                  {ws.token_rejected && (
-                                    <Badge variant="destructive">Token rejected</Badge>
-                                  )}
-                                </div>
-                                <code className="block text-xs wrap-anywhere text-muted-foreground">{ws.slug}</code>
-                              </div>
+                              <WorkspaceName
+                                name={ws.name}
+                                slug={ws.slug}
+                                tokenRejected={ws.token_rejected}
+                              />
                             </label>
                             <div className="shrink-0 sm:w-40">
                               <PermissionSelect
