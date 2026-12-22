@@ -70,6 +70,15 @@ class ConnectedWorkspace:
 
 
 @dataclass(frozen=True)
+class SavedSession:
+    """One standalone CLI session saved by `hexa auth login --token`."""
+
+    url: str
+    workspace: str
+    token: str = field(repr=False)
+
+
+@dataclass(frozen=True)
 class ResolvedCredentials:
     """Credentials resolved for `Client.from_env()` and the `hexa` CLI."""
 
@@ -89,6 +98,50 @@ def auth_path() -> Path:
     else:
         base = Path.home() / ".config" / "openhexa"
     return base / "auth.json"
+
+
+def session_path() -> Path:
+    """Path to the `0600` saved CLI session file, next to `auth.json`."""
+    return auth_path().with_name("session.json")
+
+
+def save_session(url: str, workspace: str, token: str) -> SavedSession:
+    """Save a temporary CLI session in `~/.config/openhexa/session.json` (`0600`)."""
+    base_url = normalize_url(url)
+    ws = workspace.strip()
+    tok = token.strip()
+    if not ws:
+        raise InvalidInputError("Workspace slug must not be empty")
+    if not tok:
+        raise InvalidInputError("Session token must not be empty")
+    path = session_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _write_private_json(path, {"url": base_url, "workspace": ws, "token": tok})
+    return SavedSession(url=base_url, workspace=ws, token=tok)
+
+
+def saved_session() -> SavedSession | None:
+    """Return the temporary CLI session saved by `hexa auth login --token`, if any."""
+    path = session_path()
+    if not path.is_file():
+        return None
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not all(
+        isinstance(data.get(k), str) and data[k] for k in ("url", "workspace", "token")
+    ):
+        raise InvalidInputError(f"Invalid session file {path}: expected url, workspace, token")
+    return SavedSession(url=data["url"], workspace=data["workspace"], token=data["token"])
+
+
+def clear_session(url: str | None = None) -> SavedSession | None:
+    """Remove the saved CLI session (if it matches `url`, or unconditionally when `url` is None)."""
+    session = saved_session()
+    if session is None:
+        return None
+    if url is not None and session.url != normalize_url(url):
+        return None
+    session_path().unlink(missing_ok=True)
+    return session
 
 
 def normalize_url(url: str) -> str:
@@ -495,6 +548,16 @@ def resolve_credentials(
             is_companion_login=True,
         )
 
+    # Lowest-priority fallback: a standalone session saved via `hexa auth login --token`.
+    standalone = saved_session()
+    if standalone is not None:
+        url_matches = not resolved_url or normalize_url(resolved_url) == standalone.url
+        ws_matches = not resolved_ws or resolved_ws == standalone.workspace
+        if url_matches and ws_matches:
+            return ResolvedCredentials(
+                url=standalone.url, workspace=standalone.workspace, token=standalone.token
+            )
+
     missing = [
         k
         for k, v in (
@@ -644,6 +707,19 @@ def _read_logins() -> dict[str, dict[str, Any]]:
     return dict(data.get("logins", {}))
 
 
+def _write_private_json(path: Path, payload: Mapping[str, Any]) -> None:
+    """Atomically write `payload` as JSON with `0600` permissions."""
+    tmp = path.with_name(f".{path.name}.{secrets.token_hex(6)}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2)
+            handle.write("\n")
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 @contextmanager
 def _edit_logins() -> Generator[dict[str, dict[str, Any]]]:
     """Lock `auth.json`, yield mutable `logins` dict, and atomically write (`0600`) if changed."""
@@ -657,15 +733,7 @@ def _edit_logins() -> Generator[dict[str, dict[str, Any]]]:
         before = json.dumps(logins, sort_keys=True)
         yield logins
         if json.dumps(logins, sort_keys=True) != before:
-            tmp = path.with_name(f".{path.name}.{secrets.token_hex(6)}.tmp")
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                    json.dump({"logins": logins}, handle, indent=2)
-                    handle.write("\n")
-                tmp.replace(path)
-            finally:
-                tmp.unlink(missing_ok=True)
+            _write_private_json(path, {"logins": logins})
     finally:
         if fcntl is not None:
             fcntl.flock(lock_fd, fcntl.LOCK_UN)

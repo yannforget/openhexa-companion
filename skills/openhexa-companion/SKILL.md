@@ -36,8 +36,9 @@ inspection. Writes, uploads, webapp builds, and pipeline runs go through `hexa`.
   temporary `hexa` session with `openhexa_create_cli_session` (read-only) and
   `openhexa_request_cli_write_session` (prompts the user for approval when writes are
   needed; requires the workspace to be set to Write on the server's account page).
-  Install `openhexa-companion` before connecting and pass `OPENHEXA_*` via environment
-  variables rather than writing tokens to files.
+  Install `openhexa-companion` first, then save the session once with
+  `hexa auth login <url> --workspace <slug> --token <token>` so subsequent `hexa`
+  commands don't repeat the token (never write tokens to `.env` or project files).
 - **With MCP tools and no shell sandbox:** stick to the read-only tools. If a task
   needs workspace writes or local file analysis you cannot run, tell the user clearly
   rather than trying to work around it.
@@ -88,9 +89,9 @@ the latest version so line numbers match the traceback.
 
 - In a restricted cloud sandbox, MCP traffic bypasses the container's network rules while
   shell commands (`hexa`, file downloads) go through them. If `hexa` cannot reach the
-  Companion server (`OPENHEXA_URL`) or a download fails on the storage host, request
-  adding that host through your client's network/environment tool if available, or ask
-  the user to allow it in their network settings. For read-only tasks, MCP tools and
-  signed URLs still work even if `hexa` cannot reach the Companion server.
+  Companion server or a download fails on the storage host, request adding that host
+  through your client's network/environment tool if available, or ask the user to allow
+  it in their network settings. For read-only tasks, MCP tools and signed URLs still work
+  even if `hexa` cannot reach the Companion server.
 - If a workspace reports `token_rejected`, the user needs to replace the workspace
   token on the Companion server's account page.

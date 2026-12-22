@@ -70,14 +70,19 @@ class CliSessionResult(BaseModel):
 
     openhexa_url: str = Field(
         description=(
-            "Set as OPENHEXA_URL. Points at the companion proxy, never directly at OpenHEXA. "
-            "The shell running `hexa` must be able to reach this host over HTTPS (separate "
-            "from the MCP connection)."
+            "Companion proxy URL (pass to `hexa auth login --token` or set as OPENHEXA_URL), "
+            "never directly app.openhexa.org. The shell running `hexa` must be able to "
+            "reach this host over HTTPS (separate from the MCP connection)."
         )
     )
-    workspace: str = Field(description="Set as OPENHEXA_WORKSPACE.")
+    workspace: str = Field(
+        description="Workspace slug (pass as `--workspace` to `hexa auth login` or set as OPENHEXA_WORKSPACE)."
+    )
     token: str = Field(
-        description="Set as OPENHEXA_TOKEN. Short-lived session token; never commit or embed it."
+        description=(
+            "Short-lived session token (pass as `--token` to `hexa auth login` or set as OPENHEXA_TOKEN); "
+            "never commit or embed it."
+        )
     )
     level: str = Field(description="Permission level enabled for this session.")
     expires_at: str = Field(description="ISO-8601 UTC timestamp when this session expires.")
@@ -212,8 +217,10 @@ def _register_cli_sessions(server: MCPServer, access: Access) -> None:
         2 hours, pinned to `workspace` and restricted to read operations (datasets,
         workspace files, database SQL, pipelines, runs and webapps; no writes and no
         secrets). Install the CLI from package `openhexa-companion` (not `openhexa.sdk`).
-        Call this tool again to renew when the token expires. Export these variables in
-        the shell rather than committing them to `.env` or webapp builds.
+        Save once with `hexa auth login <url> --workspace <workspace> --token <token>`
+        (stored under `~/.config/openhexa/`, outside the project directory) or pass
+        `OPENHEXA_*` environment variables; never commit them to `.env` or webapp builds.
+        Call this tool again to renew when the token expires.
         """
         issued = await access.create_cli_session(workspace, Level.READ_ONLY)
         return _cli_session_result(access.public_url, issued)

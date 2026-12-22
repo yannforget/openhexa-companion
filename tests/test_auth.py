@@ -14,7 +14,7 @@ import httpx2
 import pytest
 from click.testing import CliRunner
 
-from openhexa.companion import AuthenticationError, Client
+from openhexa.companion import AuthenticationError, Client, InvalidInputError
 from openhexa.companion import auth as companion_auth
 from openhexa.companion.cli import main
 from openhexa.companion.server.app import build_app
@@ -276,3 +276,57 @@ def test_from_env_explicit_token_takes_precedence_over_login(isolated_auth_dirs:
         assert client.url == "https://direct.example.org"
         assert client.get_workspace().slug == "direct-ws"
     assert seen_tokens == ["Bearer explicit-token"]
+
+
+def test_saved_session_cli_flow_and_precedence(isolated_auth_dirs: Path):
+    runner = CliRunner()
+    bad = runner.invoke(main, ["auth", "login", PUBLIC_URL, "--token", "hcs_only"])
+    assert bad.exit_code == 2
+
+    res = runner.invoke(
+        main,
+        ["auth", "login", PUBLIC_URL, "--workspace", "cases", "--token", "hcs_secret_ro", "--json"],
+    )
+    assert res.exit_code == 0, res.output
+    assert "hcs_secret_ro" not in res.output
+    assert json.loads(res.stdout) == {"url": PUBLIC_URL, "workspace": "cases"}
+
+    session_file = companion_auth.session_path()
+    assert session_file.is_file()
+    assert stat.S_IMODE(session_file.stat().st_mode) == 0o600
+
+    # Resolves automatically with no env vars or .env.
+    missing_env = isolated_auth_dirs / "missing.env"
+    creds = companion_auth.resolve_credentials(env_file=missing_env, env={})
+    assert (creds.url, creds.workspace, creds.token) == (PUBLIC_URL, "cases", "hcs_secret_ro")
+
+    # Explicit workspace mismatch does not silently fall back to the saved session.
+    with pytest.raises(InvalidInputError, match="OPENHEXA_TOKEN"):
+        companion_auth.resolve_credentials(
+            env_file=missing_env, env={"OPENHEXA_WORKSPACE": "other-ws"}
+        )
+
+    # Upgrading to a write session overwrites the saved token cleanly.
+    res = runner.invoke(
+        main,
+        ["auth", "login", PUBLIC_URL, "--workspace", "cases", "--token", "hcs_secret_rw"],
+    )
+    assert res.exit_code == 0, res.output
+    assert "hcs_secret_rw" not in res.output
+    creds = companion_auth.resolve_credentials(env_file=missing_env, env={})
+    assert creds.token == "hcs_secret_rw"
+
+    # `hexa auth status` shows it and `hexa auth logout` clears it.
+    status_res = runner.invoke(main, ["auth", "status", "--json"])
+    assert status_res.exit_code == 0, status_res.output
+    assert json.loads(status_res.stdout) == [
+        {"url": PUBLIC_URL, "status": "session", "workspace": "cases"}
+    ]
+
+    logout_res = runner.invoke(main, ["auth", "logout", "--json"])
+    assert logout_res.exit_code == 0, logout_res.output
+    assert json.loads(logout_res.stdout) == {
+        "logged_out": [],
+        "cleared_session": {"url": PUBLIC_URL, "workspace": "cases"},
+    }
+    assert not session_file.exists()

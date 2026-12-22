@@ -33,9 +33,9 @@ and configure `hexa`.
 
 | Command | Description | Options |
 | --- | --- | --- |
-| `login [URL]` | Sign in to a Companion server via browser OAuth | `--name`, `--no-browser` |
-| `status [URL]` | Show saved Companion logins and connected workspaces | |
-| `logout [URL]` | Revoke and remove saved Companion logins | |
+| `login [URL]` | Sign in via browser OAuth, or save a session with `--workspace` and `--token` | `--name`, `--no-browser`, `--workspace`, `--token` |
+| `status [URL]` | Show saved Companion logins, sessions, and connected workspaces | |
+| `logout [URL]` | Revoke saved Companion logins and clear any saved temporary session | |
 
 ## hexa workspace
 
