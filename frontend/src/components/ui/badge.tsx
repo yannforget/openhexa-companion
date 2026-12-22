@@ -1,5 +1,5 @@
 import { type VariantProps, cva } from "class-variance-authority";
-import type { HTMLAttributes } from "react";
+import { type ComponentProps, type HTMLAttributes, type ReactNode, useEffect, useRef } from "react";
 import { cn } from "@/lib/utils";
 
 const badgeVariants = cva(
@@ -31,7 +31,7 @@ export function Alert({
   className,
   variant = "destructive",
   ...props
-}: HTMLAttributes<HTMLDivElement> & { variant?: "destructive" | "info" }) {
+}: ComponentProps<"div"> & { variant?: "destructive" | "info" }) {
   return (
     <div
       role="alert"
@@ -44,5 +44,16 @@ export function Alert({
       )}
       {...props}
     />
+  );
+}
+
+/** Error of a submitted form. Takes focus when it appears, which also scrolls to it. */
+export function FormError({ children }: { children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => ref.current?.focus(), []);
+  return (
+    <Alert ref={ref} tabIndex={-1}>
+      {children}
+    </Alert>
   );
 }

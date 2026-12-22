@@ -1,9 +1,9 @@
-import { type FormEvent, useState } from "react";
+import { useState } from "react";
+import { AccessTokensLink, WorkspaceTokenForm } from "@/components/WorkspaceTokenForm";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/dialog";
-import { Input, Label } from "@/components/ui/input";
 import type { StoredWorkspace } from "@/lib/api";
 
 interface WorkspacesCardProps {
@@ -23,16 +23,7 @@ export function WorkspacesCard({
   onAddWorkspace,
   onForgetWorkspace,
 }: WorkspacesCardProps) {
-  const [slug, setSlug] = useState("");
-  const [token, setToken] = useState("");
   const [confirmForget, setConfirmForget] = useState<StoredWorkspace | null>(null);
-
-  async function handleSubmit(event: FormEvent) {
-    event.preventDefault();
-    await onAddWorkspace(slug.trim(), token.trim());
-    setSlug("");
-    setToken("");
-  }
 
   return (
     <div className="space-y-6">
@@ -86,52 +77,16 @@ export function WorkspacesCard({
         <CardHeader>
           <CardTitle>{signedIn ? "Add a workspace or replace a token" : "Sign in"}</CardTitle>
           <CardDescription>
-            Enter a workspace slug and its token. In{" "}
-            <a
-              href={openhexaUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-primary underline-offset-4 hover:underline"
-            >
-              OpenHEXA
-            </a>
-            , open the workspace, go to <strong>Pipelines → Create</strong> and copy the token from
-            the CLI tab.
+            Enter the slug or address of a workspace and its token. You'll find your tokens in
+            OpenHEXA, under <AccessTokensLink openhexaUrl={openhexaUrl} />.
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label htmlFor="ws-slug">Workspace slug</Label>
-                <Input
-                  id="ws-slug"
-                  placeholder="my-workspace"
-                  autoComplete="off"
-                  required
-                  value={slug}
-                  onChange={(e) => setSlug(e.target.value)}
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="ws-token">Workspace token</Label>
-                <Input
-                  id="ws-token"
-                  type="password"
-                  placeholder="Paste token"
-                  autoComplete="off"
-                  required
-                  value={token}
-                  onChange={(e) => setToken(e.target.value)}
-                />
-              </div>
-            </div>
-            <div className="flex justify-end">
-              <Button type="submit" disabled={busy}>
-                {signedIn ? "Add workspace" : "Sign in"}
-              </Button>
-            </div>
-          </form>
+          <WorkspaceTokenForm
+            submitLabel={signedIn ? "Add workspace" : "Sign in"}
+            disabled={busy}
+            onSubmit={onAddWorkspace}
+          />
         </CardContent>
       </Card>
 

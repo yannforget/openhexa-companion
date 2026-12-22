@@ -140,16 +140,17 @@ PRESETS: tuple[PresetInfo, ...] = (
         id=Level.READ_ONLY,
         label="Read-only",
         description=(
-            "Read datasets, files, database tables, SQL queries, pipelines and webapps. "
-            "No changes to the workspace."
+            "Can read datasets, files, database tables, saved queries, pipelines and webapps. "
+            "Can't change anything."
         ),
     ),
     PresetInfo(
         id=Level.WRITE,
         label="Write",
         description=(
-            "Direct MCP stays read-only. CLI sessions can write datasets, files, webapps, "
-            "saved queries, docs and pipelines. Secrets always stay hidden."
+            "Can also add, change and delete datasets, files, webapps and pipelines, run "
+            "pipelines, save queries and edit docs. Only applies to the hexa command. "
+            "Passwords and keys stay hidden unless you approve sharing them."
         ),
     ),
 )

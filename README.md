@@ -41,8 +41,8 @@ pipelines, or static webapps.
   workflows across both MCP and `hexa`.
 
 > **Getting a workspace token:** Both the Companion server and direct `hexa` setups use
-> a workspace token. In OpenHEXA, open your workspace, go to **Pipelines → Create**, and
-> copy the token shown in the CLI tab.
+> a workspace token. In OpenHEXA, open your account page and copy the token of the
+> workspace under **Access tokens**.
 
 ---
 
@@ -73,9 +73,10 @@ approved CLI write session.
 2. Connect, and enter the workspace slug and token for each workspace the client may
    access. You can add or remove workspaces later on the
    [account page](https://openhexa-companion.fly.dev/account).
-3. Allow the client's code sandbox to reach your OpenHEXA storage host
-   (`storage.googleapis.com` for hosted OpenHEXA, plus `extensions.duckdb.org` if using
-   DuckDB on Parquet; see [Analysing dataset files](docs/mcp.md#analysing-dataset-files)).
+3. If the client runs code in a cloud sandbox, allow the sandbox to reach the Companion
+   server (`openhexa-companion.fly.dev`) and your OpenHEXA storage host
+   (`storage.googleapis.com` for hosted OpenHEXA). See
+   [Network access for cloud sandboxes](docs/mcp.md#network-access-for-cloud-sandboxes).
 4. Download `openhexa-companion.zip` from the
    [latest release](https://github.com/yannforget/openhexa-companion/releases/latest) and
    upload it as a skill in your client. The skill teaches the client how OpenHEXA

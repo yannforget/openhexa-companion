@@ -2,6 +2,7 @@ import { Check, Copy } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { DEFAULT_STORAGE_HOST } from "@/lib/utils";
 
 interface SetupCardProps {
   mcpUrl: string;
@@ -9,14 +10,6 @@ interface SetupCardProps {
 }
 
 export function SetupCard({ mcpUrl, skillUrl }: SetupCardProps) {
-  const [copied, setCopied] = useState(false);
-
-  async function handleCopy() {
-    await navigator.clipboard.writeText(mcpUrl);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
-  }
-
   return (
     <Card>
       <CardHeader>
@@ -30,13 +23,7 @@ export function SetupCard({ mcpUrl, skillUrl }: SetupCardProps) {
         <ol className="list-decimal space-y-3 pl-5">
           <li>
             Add a remote MCP server (connector / integration) with this URL:
-            <div className="mt-2 flex items-center gap-2 rounded-md border border-border bg-muted px-3 py-2">
-              <code className="flex-1 truncate font-mono text-xs">{mcpUrl}</code>
-              <Button type="button" variant="outline" size="sm" onClick={handleCopy}>
-                {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                {copied ? "Copied" : "Copy"}
-              </Button>
-            </div>
+            <CopyValue value={mcpUrl} />
             <p className="mt-1 text-xs text-muted-foreground">
               Uses Streamable HTTP and OAuth — no API key to enter.
             </p>
@@ -46,9 +33,17 @@ export function SetupCard({ mcpUrl, skillUrl }: SetupCardProps) {
             permission preset.
           </li>
           <li>
-            To analyse dataset files in a code sandbox, allow egress to{" "}
-            <code className="rounded bg-muted px-1 py-0.5 text-xs">storage.googleapis.com</code>{" "}
-            (or your OpenHEXA storage host).
+            Optional: if your app runs code in the cloud, allow these hosts in its network settings.
+            On a Team or Enterprise plan, an admin may need to do it.
+            <CopyValue value={new URL(mcpUrl).hostname} />
+            <p className="mt-1 text-xs text-muted-foreground">
+              To use the <code>hexa</code> command.
+            </p>
+            <CopyValue value={DEFAULT_STORAGE_HOST} />
+            <p className="mt-1 text-xs text-muted-foreground">
+              To read dataset files. If your OpenHEXA stores files elsewhere, allow that host
+              instead.
+            </p>
           </li>
         </ol>
         <p className="text-xs text-muted-foreground">
@@ -66,5 +61,31 @@ export function SetupCard({ mcpUrl, skillUrl }: SetupCardProps) {
         </p>
       </CardContent>
     </Card>
+  );
+}
+
+function CopyValue({ value }: { value: string }) {
+  const [copied, setCopied] = useState(false);
+
+  async function handleCopy() {
+    await navigator.clipboard.writeText(value);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  }
+
+  return (
+    <div className="mt-2 flex items-center gap-2 rounded-md border border-border bg-muted px-3 py-2">
+      <code className="min-w-0 flex-1 break-all font-mono text-xs">{value}</code>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        aria-label={copied ? `Copied ${value}` : `Copy ${value}`}
+        onClick={handleCopy}
+      >
+        {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+        {copied ? "Copied" : "Copy"}
+      </Button>
+    </div>
   );
 }

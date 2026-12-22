@@ -137,12 +137,14 @@ export function revokeAllCliSessions(): Promise<AccountData> {
 
 export interface SecretApproveData {
   authenticated: boolean;
-  openhexa_host?: string;
+  openhexa_url?: string;
   user_email?: string;
   client_name?: string;
   workspace?: string;
   connection?: string;
   status?: "pending" | "approved" | "denied";
+  /** Seconds left to decide. */
+  expires_in?: number;
 }
 
 export function fetchApproveRequest(requestId: string): Promise<SecretApproveData> {

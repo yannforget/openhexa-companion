@@ -1242,6 +1242,21 @@ async def test_step_up_connection_secret_approval():
         assert info.status_code == 200
         assert info.json()["authenticated"] is True
         assert info.json()["connection"] == "dhis2"
+        assert 0 < info.json()["expires_in"] <= 600
+
+        # A signed-out browser learns nothing about the request, only where to find a token.
+        service.http.cookies.clear()
+        signed_out = await service.http.get(f"/api/approve/{req_id}")
+        assert signed_out.json() == {
+            "authenticated": False,
+            "openhexa_url": "https://openhexa.test",
+        }
+        signed_in = await service.http.post(
+            "/api/account/workspaces",
+            headers={"Origin": PUBLIC_URL},
+            json={"slug": "cases", "token": "alice-cases"},
+        )
+        assert signed_in.status_code == 200
 
         approved = await service.http.post(
             f"/api/approve/{req_id}",

@@ -90,7 +90,15 @@ export function AccountPage() {
             openhexaUrl={account.config.openhexa_url}
             workspaces={account.workspaces}
             busy={busy}
-            onAddWorkspace={(slug, token) => runAction(() => addWorkspace(slug, token))}
+            onAddWorkspace={async (slug, token) => {
+              setError(null);
+              setBusy(true);
+              try {
+                setAccount(await addWorkspace(slug, token));
+              } finally {
+                setBusy(false);
+              }
+            }}
             onForgetWorkspace={(slug) => runAction(() => forgetWorkspace(slug))}
           />
         </>

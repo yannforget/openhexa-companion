@@ -1,7 +1,8 @@
 import { Plus, Trash2 } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
 import { Layout } from "@/components/Layout";
-import { Alert, Badge } from "@/components/ui/badge";
+import { AccessTokensLink } from "@/components/WorkspaceTokenForm";
+import { Alert, Badge, FormError } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
@@ -20,6 +21,7 @@ import {
   fetchConnectRequest,
   submitConnect,
 } from "@/lib/api";
+import { DEFAULT_STORAGE_HOST, parseWorkspaceSlug } from "@/lib/utils";
 
 interface WorkspaceRow {
   slug: string;
@@ -31,6 +33,8 @@ interface SavedSelection {
   slug: string;
   name: string;
   token_rejected: boolean;
+  /** Replacement for a rejected token. */
+  token: string;
   selected: boolean;
   preset: PresetId;
 }
@@ -41,6 +45,7 @@ export function ConnectPage() {
   const [saved, setSaved] = useState<SavedSelection[]>([]);
   const [rows, setRows] = useState<WorkspaceRow[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
 
@@ -57,6 +62,7 @@ export function ConnectPage() {
           slug: ws.slug,
           name: ws.name,
           token_rejected: ws.token_rejected,
+          token: "",
           selected: !ws.token_rejected,
           preset: loaded.default_preset,
         }));
@@ -74,14 +80,18 @@ export function ConnectPage() {
   async function handleConnect(event: FormEvent) {
     event.preventDefault();
     if (!data) return;
-    setError(null);
+    setFormError(null);
     setSubmitting(true);
     try {
       const workspaces: ConnectWorkspaceInput[] = [
         ...saved
           .filter((ws) => ws.selected)
-          .map((ws) => ({ slug: ws.slug, reuse: true as const, preset: ws.preset })),
-        ...rows,
+          .map((ws) =>
+            ws.token_rejected
+              ? { slug: ws.slug, token: ws.token.trim(), preset: ws.preset }
+              : { slug: ws.slug, reuse: true as const, preset: ws.preset },
+          ),
+        ...rows.map((row) => ({ ...row, slug: parseWorkspaceSlug(row.slug) })),
       ];
       const result = await submitConnect({
         request: data.request_id,
@@ -90,19 +100,20 @@ export function ConnectPage() {
       });
       window.location.assign(result.redirect_url);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not connect workspaces.");
+      setFormError(err instanceof ApiError ? err.message : "Could not connect workspaces.");
       setSubmitting(false);
     }
   }
 
   async function handleCancel() {
     if (!data) return;
+    setFormError(null);
     setSubmitting(true);
     try {
       const result = await submitConnect({ request: data.request_id, action: "cancel" });
       window.location.assign(result.redirect_url);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not cancel request.");
+      setFormError(err instanceof ApiError ? err.message : "Could not cancel request.");
       setSubmitting(false);
     }
   }
@@ -150,29 +161,14 @@ export function ConnectPage() {
                   <>
                     Signed in as <strong className="text-foreground">{data.session?.user_email}</strong>.
                     Choose which saved workspaces to share with this client, or add a new workspace
-                    token from{" "}
-                    <a
-                      href={data.openhexa_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-primary underline-offset-4 hover:underline"
-                    >
-                      OpenHEXA
-                    </a>
-                    .
+                    token. You'll find your tokens in OpenHEXA, under{" "}
+                    <AccessTokensLink openhexaUrl={data.openhexa_url} />.
                   </>
                 ) : (
                   <>
-                    Enter a slug, workspace token (from{" "}
-                    <a
-                      href={data.openhexa_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-primary underline-offset-4 hover:underline"
-                    >
-                      OpenHEXA
-                    </a>{" "}
-                    → Pipelines → Create → CLI tab) and permission level for each workspace. Direct
+                    Enter the slug or address of each workspace, its token and a permission level.
+                    You'll find your tokens in OpenHEXA, under{" "}
+                    <AccessTokensLink openhexaUrl={data.openhexa_url} />. Direct
                     MCP tools are always read-only; this level controls what{" "}
                     <code className="text-xs">hexa</code> CLI sessions may modify. You can adjust
                     levels or revoke access anytime on your account page.
@@ -187,45 +183,67 @@ export function ConnectPage() {
                     {saved.map((ws) => (
                       <div
                         key={ws.slug}
-                        className="flex flex-col gap-3 rounded-md border border-border p-3 sm:flex-row sm:items-center sm:justify-between"
+                        className="space-y-3 rounded-md border border-border p-3"
                       >
-                        <label className="flex cursor-pointer items-center gap-3">
-                          <input
-                            type="checkbox"
-                            checked={ws.selected}
-                            onChange={(e) => updateSaved(ws.slug, { selected: e.target.checked })}
-                            className="h-4 w-4 accent-primary"
-                          />
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <span className="text-sm font-medium text-foreground">{ws.name}</span>
-                              {ws.token_rejected && (
-                                <Badge variant="destructive">Token expired</Badge>
-                              )}
+                        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                          <label className="flex cursor-pointer items-center gap-3">
+                            <input
+                              type="checkbox"
+                              checked={ws.selected}
+                              onChange={(e) => updateSaved(ws.slug, { selected: e.target.checked })}
+                              className="h-4 w-4 accent-primary"
+                            />
+                            <div>
+                              <div className="flex items-center gap-2">
+                                <span className="text-sm font-medium text-foreground">{ws.name}</span>
+                                {ws.token_rejected && (
+                                  <Badge variant="destructive">Token rejected</Badge>
+                                )}
+                              </div>
+                              <code className="text-xs text-muted-foreground">{ws.slug}</code>
                             </div>
-                            <code className="text-xs text-muted-foreground">{ws.slug}</code>
+                          </label>
+                          <div className="sm:w-40">
+                            <Select
+                              value={ws.preset}
+                              disabled={!ws.selected}
+                              onValueChange={(value) =>
+                                updateSaved(ws.slug, { preset: value as PresetId })
+                              }
+                            >
+                              <SelectTrigger aria-label={`Permission level for ${ws.slug}`}>
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                {data.presets.map((preset) => (
+                                  <SelectItem key={preset.id} value={preset.id}>
+                                    {preset.label}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
                           </div>
-                        </label>
-                        <div className="sm:w-40">
-                          <Select
-                            value={ws.preset}
-                            disabled={!ws.selected}
-                            onValueChange={(value) =>
-                              updateSaved(ws.slug, { preset: value as PresetId })
-                            }
-                          >
-                            <SelectTrigger aria-label={`Permission level for ${ws.slug}`}>
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              {data.presets.map((preset) => (
-                                <SelectItem key={preset.id} value={preset.id}>
-                                  {preset.label}
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
                         </div>
+                        {ws.token_rejected && ws.selected && (
+                          <div className="space-y-1">
+                            <Label htmlFor={`new-token-${ws.slug}`}>New token</Label>
+                            <Input
+                              id={`new-token-${ws.slug}`}
+                              type="password"
+                              placeholder="Paste token"
+                              autoComplete="off"
+                              required
+                              value={ws.token}
+                              onChange={(e) => updateSaved(ws.slug, { token: e.target.value })}
+                            />
+                          </div>
+                        )}
+                        {ws.token_rejected && !ws.selected && (
+                          <p className="text-xs text-muted-foreground">
+                            OpenHEXA no longer accepts this token. Select the workspace to enter a
+                            new one.
+                          </p>
+                        )}
                       </div>
                     ))}
                   </div>
@@ -239,7 +257,7 @@ export function ConnectPage() {
                         className="grid gap-3 rounded-md border border-border p-3 sm:grid-cols-[1fr_1fr_10rem_auto] sm:items-end"
                       >
                         <div className="space-y-1">
-                          <Label htmlFor={`slug-${index}`}>Workspace slug</Label>
+                          <Label htmlFor={`slug-${index}`}>Workspace slug or address</Label>
                           <Input
                             id={`slug-${index}`}
                             placeholder="my-workspace"
@@ -302,7 +320,7 @@ export function ConnectPage() {
                   Add another workspace
                 </Button>
 
-                <dl className="grid gap-2 rounded-md bg-muted/70 p-3 text-xs sm:grid-cols-3">
+                <dl className="grid gap-2 rounded-md bg-muted/70 p-3 text-xs sm:grid-cols-2">
                   {data.presets.map((preset) => (
                     <div key={preset.id}>
                       <dt className="font-semibold text-foreground">{preset.label}</dt>
@@ -310,6 +328,8 @@ export function ConnectPage() {
                     </div>
                   ))}
                 </dl>
+
+                {formError && <FormError>{formError}</FormError>}
 
                 <div className="flex justify-end gap-2 pt-2">
                   <Button
@@ -332,8 +352,33 @@ export function ConnectPage() {
             OpenHEXA Companion stores your workspace tokens encrypted and never exposes them to the
             client.
           </p>
+
+          {!isLocalClient(data.redirect_host) && (
+            <p className="text-xs text-muted-foreground">
+              If this app runs code in the cloud, allow{" "}
+              <code className="text-foreground">{window.location.hostname}</code> and{" "}
+              <code className="text-foreground">{DEFAULT_STORAGE_HOST}</code> in its network
+              settings. You'll find these on your{" "}
+              <a href="/account" target="_blank" className="text-primary underline underline-offset-4">
+                account page
+              </a>{" "}
+              too.
+            </p>
+          )}
         </>
       )}
     </Layout>
+  );
+}
+
+/** Whether the client runs on the user's own computer, outside any cloud sandbox. */
+function isLocalClient(redirectHost: string): boolean {
+  // Native apps can use a redirect scheme without a host.
+  if (!redirectHost) return true;
+  const { hostname } = new URL(`http://${redirectHost}`);
+  return (
+    ["localhost", "127.0.0.1", "[::1]"].includes(hostname) ||
+    // `hexa auth login --no-browser` returns to Companion's own `/cli/callback` page.
+    redirectHost === window.location.host
   );
 }

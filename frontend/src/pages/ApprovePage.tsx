@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 import { Layout } from "@/components/Layout";
+import { AccessTokensLink, WorkspaceTokenForm } from "@/components/WorkspaceTokenForm";
 import { Alert } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   ApiError,
   type SecretApproveData,
+  addWorkspace,
   fetchApproveRequest,
   submitApprove,
 } from "@/lib/api";
@@ -17,6 +19,7 @@ export function ApprovePage() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [minutesLeft, setMinutesLeft] = useState<number | null>(null);
 
   useEffect(() => {
     if (!requestId) {
@@ -24,18 +27,30 @@ export function ApprovePage() {
       setLoading(false);
       return;
     }
-    fetchApproveRequest(requestId)
-      .then((loaded) => {
-        setData(loaded);
-        if (loaded.status === "approved" || loaded.status === "denied") {
-          setDecision(loaded.status);
-        }
-      })
-      .catch((err) => {
-        setError(err instanceof ApiError ? err.message : "Failed to load approval request.");
-      })
-      .finally(() => setLoading(false));
+    loadRequest().finally(() => setLoading(false));
   }, [requestId]);
+
+  useEffect(() => {
+    if (data?.expires_in === undefined) return;
+    const deadline = Date.now() + data.expires_in * 1000;
+    const update = () => setMinutesLeft(Math.max(0, Math.ceil((deadline - Date.now()) / 60_000)));
+    update();
+    const timer = window.setInterval(update, 1000);
+    return () => window.clearInterval(timer);
+  }, [data]);
+
+  async function loadRequest() {
+    try {
+      const loaded = await fetchApproveRequest(requestId);
+      setData(loaded);
+      if (loaded.status === "approved" || loaded.status === "denied") {
+        setDecision(loaded.status);
+      }
+    } catch (err) {
+      setData(null);
+      setError(err instanceof ApiError ? err.message : "Failed to load approval request.");
+    }
+  }
 
   async function decide(action: "approve" | "deny") {
     setError(null);
@@ -59,15 +74,22 @@ export function ApprovePage() {
       {data && !data.authenticated && (
         <Card>
           <CardHeader>
-            <CardTitle>Sign in required</CardTitle>
+            <CardTitle>Sign in to see this request</CardTitle>
             <CardDescription>
-              Sign in on your{" "}
-              <a href="/account" className="text-primary underline-offset-4 hover:underline">
-                account page
-              </a>{" "}
-              first, then reload this tab to approve pulling connection secrets.
+              Enter the slug or address of any of your workspaces and its token. You'll find your
+              tokens in OpenHEXA, under <AccessTokensLink openhexaUrl={data.openhexa_url ?? ""} />.
+              Requests expire after 10 minutes.
             </CardDescription>
           </CardHeader>
+          <CardContent>
+            <WorkspaceTokenForm
+              submitLabel="Sign in"
+              onSubmit={async (slug, token) => {
+                await addWorkspace(slug, token);
+                await loadRequest();
+              }}
+            />
+          </CardContent>
         </Card>
       )}
 
@@ -100,8 +122,17 @@ export function ApprovePage() {
                   ? "Approved — return to your terminal and close this tab."
                   : "Denied — return to your terminal and close this tab."}
               </p>
+            ) : minutesLeft === 0 ? (
+              <p className="text-sm font-medium text-foreground">
+                This request has expired. Run the command again in your terminal.
+              </p>
             ) : (
-              <div className="flex justify-end gap-2">
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                {minutesLeft !== null && (
+                  <p className="mr-auto w-full text-xs text-muted-foreground sm:w-auto">
+                    Expires in {minutesLeft} min
+                  </p>
+                )}
                 <Button
                   type="button"
                   variant="outline"

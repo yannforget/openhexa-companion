@@ -33,7 +33,8 @@ ACCESS_TOKEN_LIFETIME = 60 * 60
 IDLE_LIFETIME = 30 * 24 * 60 * 60
 SESSION_LIFETIME = 30 * 24 * 60 * 60
 CLI_SESSION_LIFETIME = 2 * 60 * 60
-SECRET_REQUEST_LIFETIME = 2 * 60
+# Long enough to find a workspace token when the browser is signed out of Companion.
+SECRET_REQUEST_LIFETIME = 10 * 60
 # Seconds between updates of a "last used" time, to avoid a write on every request.
 LAST_USED_RESOLUTION = 60 * 60
 
@@ -263,6 +264,7 @@ class SecretRequestInfo:
     workspace: str
     connection: str
     status: str
+    expires_at: int
 
 
 @dataclass(frozen=True)
@@ -819,7 +821,7 @@ class Store:
     # One-time browser-approved connection secret requests.
 
     def create_secret_request(self, grant_id: str, workspace: str, connection: str) -> str:
-        """Create a 2-minute pending approval request for reading one connection's secrets."""
+        """Create a pending approval request for reading one connection's secrets."""
         now = int(time.time())
         request_id = _random_secret()
         with self._transaction() as conn:
@@ -849,7 +851,7 @@ class Store:
         now = int(time.time())
         with self._transaction() as conn:
             row = conn.execute(
-                "SELECT c.info AS client_info, sr.slug, sr.connection_slug, sr.status "
+                "SELECT c.info AS client_info, sr.slug, sr.connection_slug, sr.status, sr.expires_at "
                 "FROM secret_requests AS sr "
                 "JOIN grants AS g USING (grant_id) "
                 "JOIN clients AS c USING (client_id) "
@@ -865,6 +867,7 @@ class Store:
             workspace=row["slug"],
             connection=row["connection_slug"],
             status=row["status"],
+            expires_at=row["expires_at"],
         )
 
     def decide_secret_request(self, request_id: str, user_id: str, *, approved: bool) -> bool:

@@ -338,7 +338,7 @@ def pull_connection_secrets(
     open_browser: Callable[[str], bool] | None = None,
     on_url: Callable[[str], None] | None = None,
     poll_interval: float = 1.5,
-    approval_timeout: float = 120.0,
+    approval_timeout: float = 600.0,
     timeout: float = DEFAULT_HTTP_TIMEOUT,
     http_transport: httpx2.BaseTransport | None = None,
 ) -> dict[str, Any]:

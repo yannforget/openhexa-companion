@@ -149,7 +149,7 @@ export function ClientsCard({
 
 function PresetLegend({ presets }: { presets: PresetInfo[] }) {
   return (
-    <dl className="grid gap-2 rounded-md bg-muted/70 p-3 text-xs sm:grid-cols-3">
+    <dl className="grid gap-2 rounded-md bg-muted/70 p-3 text-xs sm:grid-cols-2">
       {presets.map((preset) => (
         <div key={preset.id}>
           <dt className="font-semibold text-foreground">{preset.label}</dt>

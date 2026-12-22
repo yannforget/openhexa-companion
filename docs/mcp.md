@@ -29,14 +29,22 @@ sandbox (either whole or only the parts it needs, such as columns of a Parquet f
 analyses them there. The files don't go through the server, except the README of a
 version, which the server returns with the dataset.
 
-The sandbox must be allowed to reach OpenHEXA's storage. For hosted OpenHEXA, add
-`storage.googleapis.com` to the allowed websites of Claude's code sandbox in its
-settings. On Team and Enterprise plans, an organization admin does this. For other
-instances, ask the administrator where dataset files are stored.
+The sandbox must be allowed to reach OpenHEXA's storage, as described below.
 
-To query Parquet files in place with DuckDB, the sandbox also needs DuckDB's `httpfs`
-extension, which DuckDB downloads from `extensions.duckdb.org` the first time it is
-used: allow that host too. Polars reads the files without any extension.
+## Network access for cloud sandboxes
+
+MCP tools work as soon as the client is connected. Code running in the client's cloud
+sandbox, including `hexa`, follows the sandbox's own network rules, and gets an HTTP 403
+from its proxy for hosts that aren't allowed. Add these hosts to the allowed websites in
+the client's settings. On Team and Enterprise plans, an organization admin does this.
+
+| Host | Needed for |
+| --- | --- |
+| Your Companion server, such as `openhexa-companion.fly.dev` | `hexa` CLI sessions |
+| `storage.googleapis.com` for hosted OpenHEXA | Reading and uploading dataset and workspace files |
+| `extensions.duckdb.org` | Querying Parquet files in place with DuckDB, which downloads its `httpfs` extension on first use. Polars doesn't need it. |
+
+For other OpenHEXA instances, ask the administrator where files are stored.
 
 ## Limits
 

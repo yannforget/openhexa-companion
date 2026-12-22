@@ -15,6 +15,7 @@ Browser and local CLI flows served alongside the compiled React app:
 import hashlib
 import hmac
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from importlib.metadata import version
@@ -408,9 +409,7 @@ def build_web_routes(
         request_id = request.path_params["request_id"]
         _session_id, session = await _current_session(request, store, session_key)
         if session is None:
-            return _json_ok(
-                {"authenticated": False, "openhexa_host": urlsplit(config.openhexa_url).netloc}
-            )
+            return _json_ok({"authenticated": False, "openhexa_url": config.openhexa_url})
         info = await anyio.to_thread.run_sync(
             store.get_secret_request_for_user, request_id, session.user_id
         )
@@ -427,6 +426,8 @@ def build_web_routes(
                 "workspace": info.workspace,
                 "connection": info.connection,
                 "status": info.status,
+                # Relative, so that the countdown does not depend on the browser's clock.
+                "expires_in": max(0, info.expires_at - int(time.time())),
             }
         )
 

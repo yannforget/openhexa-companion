@@ -82,6 +82,9 @@ the latest version so line numbers match the traceback.
 
 ## Common snags
 
+- MCP tools working does not mean `hexa` can connect: in a cloud sandbox only `hexa`
+  goes through the sandbox's network rules. If it gets a 403 from a proxy, ask the user to
+  allow the host in `OPENHEXA_URL` in their client's network settings.
 - If a dataset download fails or hangs in a sandbox, the sandbox likely cannot reach
   the storage host in the signed URL; the user can allow that host in their client's
   network settings.
