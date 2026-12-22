@@ -36,6 +36,8 @@ inspection. Writes, uploads, webapp builds, and pipeline runs go through `hexa`.
   temporary `hexa` session with `openhexa_create_cli_session` (read-only) and
   `openhexa_request_cli_write_session` (prompts the user for approval when writes are
   needed; requires the workspace to be set to Write on the server's account page).
+  Install `openhexa-companion` before connecting and pass `OPENHEXA_*` via environment
+  variables rather than writing tokens to files.
 - **With MCP tools and no shell sandbox:** stick to the read-only tools. If a task
   needs workspace writes or local file analysis you cannot run, tell the user clearly
   rather than trying to work around it.
@@ -60,8 +62,10 @@ columns first and compute aggregates in SQL (`openhexa_query_database` /
 prefer `hexa datasets download` or `hexa datasets read` when `hexa` is available rather
 than copying long signed URLs across tool calls. When querying large Parquet files in
 place over signed URLs (`openhexa_get_dataset_file_urls` / `hexa datasets urls --json`),
-Polars works without extra extensions, whereas DuckDB needs `httpfs`
-(`extensions.duckdb.org`) unless the file is downloaded locally first. Never put signed
+Polars works with no extra extensions, whereas DuckDB needs `httpfs`
+(`extensions.duckdb.org`), which works locally but fails behind HTTPS-only cloud sandbox
+proxies because extensions download over plain HTTP (use Polars or download the file
+locally there). Never put signed
 URLs into charts, artifacts, files, or code: anyone holding one can download the file
 until it expires, and rendered artifacts cannot fetch external URLs anyway.
 
@@ -82,11 +86,11 @@ the latest version so line numbers match the traceback.
 
 ## Common snags
 
-- MCP tools working does not mean `hexa` can connect: in a cloud sandbox only `hexa`
-  goes through the sandbox's network rules. If it gets a 403 from a proxy, ask the user to
-  allow the host in `OPENHEXA_URL` in their client's network settings.
-- If a dataset download fails or hangs in a sandbox, the sandbox likely cannot reach
-  the storage host in the signed URL; the user can allow that host in their client's
-  network settings.
+- In a restricted cloud sandbox, MCP traffic bypasses the container's network rules while
+  shell commands (`hexa`, file downloads) go through them. If `hexa` cannot reach the
+  Companion server (`OPENHEXA_URL`) or a download fails on the storage host, request
+  adding that host through your client's network/environment tool if available, or ask
+  the user to allow it in their network settings. For read-only tasks, MCP tools and
+  signed URLs still work even if `hexa` cannot reach the Companion server.
 - If a workspace reports `token_rejected`, the user needs to replace the workspace
   token on the Companion server's account page.

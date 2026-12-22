@@ -70,7 +70,9 @@ class CliSessionResult(BaseModel):
 
     openhexa_url: str = Field(
         description=(
-            "Set as OPENHEXA_URL. Points at the companion proxy, never directly at OpenHEXA."
+            "Set as OPENHEXA_URL. Points at the companion proxy, never directly at OpenHEXA. "
+            "The shell running `hexa` must be able to reach this host over HTTPS (separate "
+            "from the MCP connection)."
         )
     )
     workspace: str = Field(description="Set as OPENHEXA_WORKSPACE.")

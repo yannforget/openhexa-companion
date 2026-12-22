@@ -42,9 +42,13 @@ the client's settings. On Team and Enterprise plans, an organization admin does 
 | --- | --- |
 | Your Companion server, such as `openhexa-companion.fly.dev` | `hexa` CLI sessions |
 | `storage.googleapis.com` for hosted OpenHEXA | Reading and uploading dataset and workspace files |
-| `extensions.duckdb.org` | Querying Parquet files in place with DuckDB, which downloads its `httpfs` extension on first use. Polars doesn't need it. |
 
 For other OpenHEXA instances, ask the administrator where files are stored.
+
+Polars reads remote Parquet files in place without any extension. DuckDB needs its
+`httpfs` extension (`extensions.duckdb.org`), which works locally but fails behind
+HTTPS-only cloud sandbox proxies because DuckDB downloads extensions over plain HTTP —
+in those sandboxes, use Polars or download the file first.
 
 ## Limits
 
