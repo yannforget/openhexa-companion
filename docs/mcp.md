@@ -6,17 +6,17 @@ To add it to a client, see the
 
 ## Access and CLI sessions
 
-Direct MCP tools are read-only. Connected clients receive their own OAuth credentials,
+MCP tools are always read-only. Connected clients receive their own OAuth credentials,
 never your OpenHEXA tokens, and SQL queries are read-only and recorded in OpenHEXA's
 audit log under your name.
 
-When an AI client also has a shell sandbox, it can mint a short-lived `hexa` CLI session
-that talks to OpenHEXA through Companion's GraphQL proxy:
+If an AI client also has a shell sandbox, it can run `hexa` commands there. It first asks
+Companion for a temporary session, valid for 2 hours:
 
-- `openhexa_create_cli_session` mints a read-only session.
-- `openhexa_request_cli_write_session` prompts you for approval in the client UI and
-  mints a `write` session (requires the workspace to be set to `Write` on the server's
-  account page).
+- `openhexa_create_cli_session` creates a read-only session.
+- `openhexa_request_cli_write_session` creates a session that can also make changes. The
+  workspace must be set to Write on the account page, and AI clients normally ask for your
+  approval first.
 
 See [Access and permissions](access.md) for what each permission level allows, how to
 manage workspaces and revoke sessions on the account page, and trust considerations.
@@ -36,7 +36,8 @@ The sandbox must be allowed to reach OpenHEXA's storage, as described below.
 MCP tools work as soon as the client is connected. Code running in the client's cloud
 sandbox, including `hexa`, follows the sandbox's own network rules, and gets an HTTP 403
 from its proxy for hosts that aren't allowed. Add these hosts to the allowed websites in
-the client's settings. On Team and Enterprise plans, an organization admin does this.
+the client's settings. On Team and Enterprise plans, an organization admin usually does
+this.
 
 | Host | Needed for |
 | --- | --- |
@@ -44,6 +45,11 @@ the client's settings. On Team and Enterprise plans, an organization admin does 
 | `storage.googleapis.com` for hosted OpenHEXA | Reading and uploading dataset and workspace files |
 
 For other OpenHEXA instances, ask the administrator where files are stored.
+
+The account page lists these hosts under **Connect an AI client**, with the connector URL
+and the skill:
+
+![The setup instructions on the account page, with the connector URL, the hosts to allow and the skill download](images/setup-instructions.png)
 
 Polars reads remote Parquet files in place without any extension. DuckDB needs its
 `httpfs` extension (`extensions.duckdb.org`), which works locally but fails behind
@@ -56,6 +62,6 @@ in those sandboxes, use Polars or download the file first.
   instances that keep files on their own disk or in private storage.
 - Each workspace needs its own token.
 - One server serves one OpenHEXA instance.
-- Direct MCP tools are read-only; writes, publishing, and pipeline runs go through
-  `hexa` (locally or via an approved `openhexa_request_cli_write_session`).
+- MCP tools can't make changes. Publishing, editing and running pipelines go through
+  `hexa`, on your computer or in the client's sandbox.
 - It replaces OpenHEXA's built-in MCP server; don't enable both in the same client.

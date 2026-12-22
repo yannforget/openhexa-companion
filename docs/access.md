@@ -8,28 +8,35 @@ without keeping raw OpenHEXA tokens in `.env` files or giving them to agents.
 
 - **Sign in through Companion (recommended):** run `hexa auth login https://openhexa-companion.fly.dev`
   (add `--no-browser` over SSH or on headless machines). Put only `OPENHEXA_WORKSPACE=<slug>`
-  in `.env`. `hexa` and `Client.from_env()` automatically mint and refresh short-lived
-  proxy sessions scoped to that workspace.
+  in `.env`. `hexa` and `Client.from_env()` then create and refresh temporary sessions
+  for that workspace.
 - **Direct workspace token:** set `OPENHEXA_URL`, `OPENHEXA_WORKSPACE`, and
   `OPENHEXA_TOKEN` in `.env` or environment variables. Useful for CI (see
   [Deploying from CI](ci.md)) or standalone local use without a Companion server.
 
 ## Permission levels
 
-When you sign in on the Companion server, you choose a permission level for each
-workspace. Direct MCP tools are always read-only; the workspace level controls what
-`hexa` CLI sessions (local or in an agent sandbox) are allowed to do through the
-Companion server's GraphQL proxy:
+When you connect an AI client or sign in with `hexa`, you choose a permission level for
+each workspace. MCP tools are always read-only. The level controls what `hexa` commands
+can do, on your computer or in a client's sandbox:
 
-- **Read-only** *(default)*: read datasets, files, database tables and read-only SQL,
-  saved queries, pipelines, runs, and webapps. No changes to the workspace.
-- **Write:** everything in Read-only, plus editing workspace docs and saved queries,
-  publishing datasets, uploading files, publishing webapps, running and deploying
-  pipelines, and deleting items.
+- **Read-only** *(default)*: read datasets, files, database tables, saved queries,
+  pipelines, runs and webapps, and run read-only SQL.
+- **Write:** read access, plus publishing datasets and webapps, uploading files, deploying
+  and running pipelines, saving new queries, editing workspace docs, and deleting
+  datasets, files, webapps and pipelines.
 
-Raw database passwords, webhook URLs, connection secrets, and pipeline parameter values
-stay hidden through the proxy at every level. `hexa` can read the secrets of a connection
-only after you approve the request in your browser, once per request.
+You can change the level at any time on the account page:
+
+![The permission menu of a workspace on the account page, with No access, Read-only and Write](images/choose-permission.png)
+
+### Secrets
+
+Database passwords, webhook URLs, connection secrets and pipeline parameter values stay
+hidden at both levels. `hexa` can read the secrets of a connection only after you approve
+the request in your browser. Each approval is for one request.
+
+![The approval page, showing which client is asking for the secrets of which connection](images/approve-secrets.png)
 
 ## Managing workspaces, devices, and sessions
 
@@ -40,8 +47,7 @@ Visit your Companion server's account page (for example
 - choose which workspaces each connected client can access, and raise or lower its
   permission level (changes take effect on the next request, including for active CLI
   sessions);
-- revoke a signed-in device, disconnect an AI client, or revoke active CLI sessions
-  immediately.
+- disconnect an AI client or a signed-in device, or revoke active CLI sessions.
 
 Connected clients that aren't used for 30 days must sign in again.
 

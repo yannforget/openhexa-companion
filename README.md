@@ -19,26 +19,21 @@ pipelines, or static webapps.
   - [What `hexa` can do](#what-hexa-can-do)
   - [Using `hexa` with coding agents](#using-hexa-with-coding-agents)
 - [In Python](#in-python)
+- [Documentation](#documentation)
 - [Development](#development)
 
 ## What's included
 
-- **[Companion server (remote MCP + auth proxy)](#in-claude-and-chat-clients-mcp-server):**
-  an OAuth server for AI chat clients (such as Claude) and browser-based
-  `hexa auth login` (so workspace tokens don't have to live in `.env`). Direct MCP tools
-  are read-only (dataset exploration via signed URLs, read-only SQL, run diagnosis).
-  Sandboxed agents and local `hexa` sessions mint short-lived, permission-scoped proxy
-  sessions managed on the server's account page.
-- **[`hexa` CLI](#in-a-terminal-or-coding-agent-the-hexa-cli):** a CLI built for both
-  people and agents, as well as CI. Covers searching and downloading data, querying the
-  database, publishing datasets, files, and static webapps, diagnosing runs, and testing
-  pipelines locally in Docker or Podman.
-- **[`openhexa.companion` Python library](#in-python):** the typed Python client
-  underneath both the CLI and the server, usable directly in any Python code (scripts,
-  libraries, services, or pipelines).
-- **Agent skill (`openhexa-companion`):** a downloadable skill that gives AI clients
-  and coding agents context on OpenHEXA's data model, local testing, and workspace
-  workflows across both MCP and `hexa`.
+- **[Companion server](#in-claude-and-chat-clients-mcp-server):** a remote MCP server
+  that connects AI clients such as Claude to your workspaces. It also handles sign-in for
+  the CLI, so workspace tokens don't have to live in `.env`.
+- **[`hexa` CLI](#in-a-terminal-or-coding-agent-the-hexa-cli):** commands for people,
+  coding agents and CI to explore data, publish datasets and webapps, look into failed
+  runs, and test pipelines locally in Docker or Podman.
+- **[`openhexa.companion`](#in-python):** the typed Python client that the CLI and the
+  server are built on, usable in any Python code.
+- **[`openhexa-companion` skill](#using-hexa-with-coding-agents):** instructions that
+  teach AI clients and coding agents how OpenHEXA workspaces work.
 
 > **Getting a workspace token:** Both the Companion server and direct `hexa` setups use
 > a workspace token. In OpenHEXA, open your account page and copy the token of the
@@ -52,6 +47,8 @@ The MCP server is built for chat clients with a code sandbox, such as Claude. In
 sending dataset rows through the chat, it gives the client temporary links to dataset
 files so it can analyse full CSV or Parquet files in Python alongside database queries.
 
+https://github.com/user-attachments/assets/83560f40-df5f-4879-b381-6575f86049f9
+
 What you can ask your AI client to do:
 
 - explore a workspace, read dataset descriptions, changelogs and small workspace docs,
@@ -59,20 +56,24 @@ What you can ask your AI client to do:
 - inspect database schemas, run read-only SQL queries, and read saved Data Studio
   queries;
 - diagnose failing pipelines from run statuses, logs and the pipeline code that ran;
-- mint short-lived, scoped `hexa` CLI sessions when the client has a shell sandbox.
+- run `hexa` commands with a temporary session, if the client has a shell sandbox.
 
-Direct MCP tools are read-only. Writes, publishing, and pipeline runs go through the
-[`hexa` CLI](#in-a-terminal-or-coding-agent-the-hexa-cli), either locally or through an
-approved CLI write session.
+MCP tools are always read-only. To publish, edit or run something, the client uses the
+[`hexa` CLI](#in-a-terminal-or-coding-agent-the-hexa-cli) in its sandbox. This only works
+in workspaces where you gave it Write permission, and AI clients normally ask for your
+approval first.
 
 ### Setup
 
 1. Add `https://openhexa-companion.fly.dev/mcp` as a remote MCP server in your AI client.
    *(If you use OpenHEXA's built-in MCP server, disable it in that client so the two sets
    of tools don't overlap.)*
-2. Connect, and enter the workspace slug and token for each workspace the client may
-   access. You can add or remove workspaces later on the
-   [account page](https://openhexa-companion.fly.dev/account).
+2. Connect. Enter the slug and token of each workspace you want to share, or select
+   workspaces you have already added, and choose a permission for each one. You can change
+   this later on the [account page](https://openhexa-companion.fly.dev/account).
+
+   ![The connect page, with two workspaces selected and a permission set for each](docs/images/connect-client.png)
+
 3. If the client runs code in a cloud sandbox, allow the sandbox to reach the Companion
    server (`openhexa-companion.fly.dev`) and your OpenHEXA storage host
    (`storage.googleapis.com` for hosted OpenHEXA). See
@@ -123,11 +124,10 @@ Then put only the workspace slug in `.env` (no `OPENHEXA_TOKEN` needed):
 OPENHEXA_WORKSPACE=my-workspace
 ```
 
-`hexa` and `Client.from_env()` automatically mint and refresh short-lived proxy
-sessions. You can change workspace permission levels or revoke a device anytime on the
-Companion server's account page (see [Access and permissions](docs/access.md)). Over SSH
-or on headless machines, `hexa auth login --no-browser` prints a URL and accepts a
-one-time code from your browser.
+`hexa` and `Client.from_env()` then create and refresh temporary sessions for you. You can
+change permissions or disconnect a device at any time on the Companion server's account
+page (see [Access and permissions](docs/access.md)). Over SSH or on headless machines,
+`hexa auth login --no-browser` prints a URL and accepts a one-time code from your browser.
 
 **Option 2: Direct OpenHEXA workspace token in `.env`**
 
