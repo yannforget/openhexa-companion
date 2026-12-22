@@ -1,7 +1,10 @@
+import { useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { ConfirmDialog } from "@/components/ui/dialog";
 import type { ActiveCliSession, PresetId } from "@/lib/api";
+import { formatExpiry } from "@/lib/utils";
 
 const LEVEL_LABELS: Record<PresetId, string> = {
   read_only: "Read-only",
@@ -11,8 +14,8 @@ const LEVEL_LABELS: Record<PresetId, string> = {
 interface CliSessionsCardProps {
   sessions: ActiveCliSession[];
   busy: boolean;
-  onRevoke: (sessionId: string) => Promise<void>;
-  onRevokeAll: () => Promise<void>;
+  onRevoke: (sessionId: string) => Promise<boolean>;
+  onRevokeAll: () => Promise<boolean>;
 }
 
 export function CliSessionsCard({
@@ -21,12 +24,15 @@ export function CliSessionsCard({
   onRevoke,
   onRevokeAll,
 }: CliSessionsCardProps) {
+  const [confirmAll, setConfirmAll] = useState(false);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+
   return (
     <Card>
       <CardHeader>
         <div className="flex items-start justify-between gap-4">
           <div className="space-y-1.5">
-            <CardTitle>Active CLI sessions</CardTitle>
+            <CardTitle ref={titleRef}>Active CLI sessions</CardTitle>
             <CardDescription>
               Temporary sessions used by clients to run <code className="text-xs">hexa</code> commands,
               valid for 2 hours.
@@ -39,7 +45,7 @@ export function CliSessionsCard({
               size="sm"
               disabled={busy}
               className="text-destructive border-destructive/30 hover:bg-destructive/5 shrink-0"
-              onClick={onRevokeAll}
+              onClick={() => setConfirmAll(true)}
             >
               Revoke all
             </Button>
@@ -54,9 +60,9 @@ export function CliSessionsCard({
             {sessions.map((item) => (
               <li
                 key={item.id}
-                className="flex flex-wrap items-center justify-between gap-3 px-3 py-3 text-sm"
+                className="flex items-center justify-between gap-3 px-3 py-3 text-sm"
               >
-                <div className="space-y-1">
+                <div className="min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-medium">{item.workspace}</span>
                     <span className="text-xs text-muted-foreground">via {item.client_name}</span>
@@ -75,7 +81,10 @@ export function CliSessionsCard({
                   variant="outline"
                   size="sm"
                   disabled={busy}
-                  onClick={() => onRevoke(item.id)}
+                  aria-label={`Revoke the session of ${item.client_name} on ${item.workspace}`}
+                  onClick={async () => {
+                    if (await onRevoke(item.id)) titleRef.current?.focus();
+                  }}
                 >
                   Revoke
                 </Button>
@@ -84,13 +93,19 @@ export function CliSessionsCard({
           </ul>
         )}
       </CardContent>
+
+      <ConfirmDialog
+        open={confirmAll}
+        title="Revoke all CLI sessions?"
+        description="All running hexa sessions will stop working immediately. Your clients stay connected and can start new ones."
+        confirmLabel="Revoke all"
+        busy={busy}
+        onOpenChange={setConfirmAll}
+        onConfirm={async () => {
+          setConfirmAll(false);
+          if (await onRevokeAll()) titleRef.current?.focus();
+        }}
+      />
     </Card>
   );
-}
-
-function formatExpiry(iso: string): string {
-  const remainingSec = Math.max(0, Math.round((Date.parse(iso) - Date.now()) / 1000));
-  if (remainingSec < 60) return `in ${remainingSec}s`;
-  const mins = Math.round(remainingSec / 60);
-  return `in ${mins}m`;
 }

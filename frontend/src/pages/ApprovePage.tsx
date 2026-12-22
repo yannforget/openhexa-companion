@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Layout } from "@/components/Layout";
 import { AccessTokensLink, WorkspaceTokenForm } from "@/components/WorkspaceTokenForm";
-import { Alert } from "@/components/ui/badge";
+import { FormError } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -11,6 +11,7 @@ import {
   fetchApproveRequest,
   submitApprove,
 } from "@/lib/api";
+import { focusOnMount } from "@/lib/utils";
 
 export function ApprovePage() {
   const requestId = window.location.pathname.replace(/^\/approve\//, "").replace(/\/+$/, "");
@@ -18,7 +19,8 @@ export function ApprovePage() {
   const [decision, setDecision] = useState<"approved" | "denied" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [submitting, setSubmitting] = useState(false);
+  const [submitting, setSubmitting] = useState<"approve" | "deny" | null>(null);
+  const [signedInHere, setSignedInHere] = useState(false);
   const [minutesLeft, setMinutesLeft] = useState<number | null>(null);
 
   useEffect(() => {
@@ -54,14 +56,14 @@ export function ApprovePage() {
 
   async function decide(action: "approve" | "deny") {
     setError(null);
-    setSubmitting(true);
+    setSubmitting(action);
     try {
       const result = await submitApprove(requestId, action);
       setDecision(result.status);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not save your answer. Try again.");
     } finally {
-      setSubmitting(false);
+      setSubmitting(null);
     }
   }
 
@@ -69,7 +71,7 @@ export function ApprovePage() {
     <Layout title="Approve access to secrets">
       {loading && <p className="text-sm text-muted-foreground">Loading approval request…</p>}
 
-      {error && <Alert>{error}</Alert>}
+      {error && <FormError>{error}</FormError>}
 
       {data && !data.authenticated && (
         <Card>
@@ -86,6 +88,7 @@ export function ApprovePage() {
               submitLabel="Sign in"
               onSubmit={async (slug, token) => {
                 await addWorkspace(slug, token);
+                setSignedInHere(true);
                 await loadRequest();
               }}
             />
@@ -96,7 +99,9 @@ export function ApprovePage() {
       {data?.authenticated && (
         <Card>
           <CardHeader>
-            <CardTitle>Allow access to the secrets of this connection?</CardTitle>
+            <CardTitle ref={signedInHere ? focusOnMount : undefined}>
+              Allow access to the secrets of this connection?
+            </CardTitle>
             <CardDescription>
               Signed in as <strong className="text-foreground">{data.user_email}</strong>.
             </CardDescription>
@@ -117,7 +122,11 @@ export function ApprovePage() {
             </p>
 
             {decision ? (
-              <p className="text-sm font-medium text-foreground">
+              <p
+                ref={focusOnMount}
+                tabIndex={-1}
+                className="text-sm font-medium text-foreground focus:outline-none"
+              >
                 {decision === "approved"
                   ? "Request approved. You can close this tab and return to your terminal."
                   : "Request denied. You can close this tab and return to your terminal."}
@@ -136,13 +145,13 @@ export function ApprovePage() {
                 <Button
                   type="button"
                   variant="outline"
-                  disabled={submitting}
+                  disabled={submitting !== null}
                   onClick={() => decide("deny")}
                 >
                   Deny
                 </Button>
-                <Button type="button" disabled={submitting} onClick={() => decide("approve")}>
-                  {submitting ? "Approving…" : "Approve once"}
+                <Button type="button" disabled={submitting !== null} onClick={() => decide("approve")}>
+                  {submitting === "approve" ? "Approving…" : "Approve once"}
                 </Button>
               </div>
             )}

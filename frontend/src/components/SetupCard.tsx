@@ -1,6 +1,4 @@
-import { Check, Copy } from "lucide-react";
-import { useState } from "react";
-import { Button } from "@/components/ui/button";
+import { CopyButton } from "@/components/CopyButton";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { DEFAULT_STORAGE_HOST } from "@/lib/utils";
 
@@ -51,7 +49,7 @@ export function SetupCard({ mcpUrl, skillUrl }: SetupCardProps) {
             href={skillUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="text-primary underline-offset-4 hover:underline"
+            className="text-primary underline underline-offset-4"
           >
             openhexa-companion skill
           </a>
@@ -63,27 +61,10 @@ export function SetupCard({ mcpUrl, skillUrl }: SetupCardProps) {
 }
 
 function CopyValue({ value }: { value: string }) {
-  const [copied, setCopied] = useState(false);
-
-  async function handleCopy() {
-    await navigator.clipboard.writeText(value);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
-  }
-
   return (
     <div className="mt-2 flex items-center gap-2 rounded-md border border-border bg-muted px-3 py-2">
       <code className="min-w-0 flex-1 break-all font-mono text-xs">{value}</code>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        aria-label={copied ? `Copied ${value}` : `Copy ${value}`}
-        onClick={handleCopy}
-      >
-        {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-        {copied ? "Copied" : "Copy"}
-      </Button>
+      <CopyButton value={value} label={value} variant="outline" size="sm" />
     </div>
   );
 }

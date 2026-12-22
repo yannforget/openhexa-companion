@@ -21,7 +21,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.applications import Starlette
 from starlette.routing import Route
 
-from openhexa.companion.server.api import build_web_routes
+from openhexa.companion.server.api import build_not_found_handler, build_web_routes
 from openhexa.companion.server.config import SKILL_URL, Config
 from openhexa.companion.server.oauth import Provider
 from openhexa.companion.server.proxy import GraphQLProxy
@@ -112,4 +112,5 @@ def build_app(
     )
     app.router.routes.extend(GraphQLProxy(config, store, http_transport).routes())
     app.router.routes.extend(build_web_routes(config, store, http_transport, dist_dir=dist_dir))
+    app.add_exception_handler(404, build_not_found_handler(dist_dir))
     return app

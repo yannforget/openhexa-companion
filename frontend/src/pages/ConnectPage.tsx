@@ -1,5 +1,6 @@
 import { Plus, Trash2 } from "lucide-react";
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { Layout } from "@/components/Layout";
 import { AccessTokensLink } from "@/components/WorkspaceTokenForm";
 import { Alert, Badge, FormError } from "@/components/ui/badge";
@@ -48,6 +49,7 @@ export function ConnectPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const addButtonRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (!requestId) {
@@ -128,11 +130,16 @@ export function ConnectPage() {
 
   function addRow() {
     if (!data) return;
-    setRows((prev) => [...prev, { slug: "", token: "", preset: data.default_preset }]);
+    // Render the new row now, to move focus to its first field.
+    flushSync(() =>
+      setRows((prev) => [...prev, { slug: "", token: "", preset: data.default_preset }]),
+    );
+    document.getElementById(`slug-${rows.length}`)?.focus();
   }
 
   function removeRow(index: number) {
     setRows((prev) => (saved.length > 0 || prev.length > 1 ? prev.filter((_, i) => i !== index) : prev));
+    addButtonRef.current?.focus();
   }
 
   const hasSelection = saved.some((ws) => ws.selected) || rows.length > 0;
@@ -184,24 +191,24 @@ export function ConnectPage() {
                         className="space-y-3 rounded-md border border-border p-3"
                       >
                         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                          <label className="flex cursor-pointer items-center gap-3">
+                          <label className="flex min-w-0 cursor-pointer items-center gap-3">
                             <input
                               type="checkbox"
                               checked={ws.selected}
                               onChange={(e) => updateSaved(ws.slug, { selected: e.target.checked })}
-                              className="h-4 w-4 accent-primary"
+                              className="h-4 w-4 shrink-0 accent-primary"
                             />
-                            <div>
-                              <div className="flex items-center gap-2">
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                                 <span className="text-sm font-medium text-foreground">{ws.name}</span>
                                 {ws.token_rejected && (
                                   <Badge variant="destructive">Token rejected</Badge>
                                 )}
                               </div>
-                              <code className="text-xs text-muted-foreground">{ws.slug}</code>
+                              <code className="text-xs wrap-anywhere text-muted-foreground">{ws.slug}</code>
                             </div>
                           </label>
-                          <div className="sm:w-40">
+                          <div className="shrink-0 sm:w-40">
                             <Select
                               value={ws.preset}
                               disabled={!ws.selected}
@@ -209,7 +216,7 @@ export function ConnectPage() {
                                 updateSaved(ws.slug, { preset: value as PresetId })
                               }
                             >
-                              <SelectTrigger aria-label={`Permission level for ${ws.slug}`}>
+                              <SelectTrigger aria-label={`Permission for ${ws.name}`}>
                                 <SelectValue />
                               </SelectTrigger>
                               <SelectContent>
@@ -258,7 +265,7 @@ export function ConnectPage() {
                           <Label htmlFor={`slug-${index}`}>Workspace slug or address</Label>
                           <Input
                             id={`slug-${index}`}
-                            placeholder="my-workspace"
+                            placeholder="e.g. malaria-surveillance"
                             autoComplete="off"
                             required
                             value={row.slug}
@@ -279,30 +286,36 @@ export function ConnectPage() {
                         </div>
                         <div className="space-y-1">
                           <Label htmlFor={`preset-${index}`}>Permission</Label>
-                          <Select
-                            value={row.preset}
-                            onValueChange={(value) =>
-                              updateRow(index, { preset: value as PresetId })
-                            }
-                          >
-                            <SelectTrigger id={`preset-${index}`}>
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              {data.presets.map((preset) => (
-                                <SelectItem key={preset.id} value={preset.id}>
-                                  {preset.label}
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
+                          {/* Radix adds a hidden select, which `space-y` would count as a sibling. */}
+                          <div>
+                            <Select
+                              value={row.preset}
+                              onValueChange={(value) =>
+                                updateRow(index, { preset: value as PresetId })
+                              }
+                            >
+                              <SelectTrigger
+                                id={`preset-${index}`}
+                                aria-label={`Permission for ${row.slug || `workspace ${index + 1}`}`}
+                              >
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                {data.presets.map((preset) => (
+                                  <SelectItem key={preset.id} value={preset.id}>
+                                    {preset.label}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          </div>
                         </div>
                         {(saved.length > 0 || rows.length > 1) && (
                           <Button
                             type="button"
                             variant="ghost"
                             size="icon"
-                            aria-label="Remove this workspace"
+                            aria-label={`Remove ${row.slug || `workspace ${index + 1}`}`}
                             onClick={() => removeRow(index)}
                           >
                             <Trash2 className="h-4 w-4 text-muted-foreground" />
@@ -313,7 +326,7 @@ export function ConnectPage() {
                   </div>
                 )}
 
-                <Button type="button" variant="link" size="sm" className="px-0" onClick={addRow}>
+                <Button type="button" variant="link" size="sm" className="px-0" ref={addButtonRef} onClick={addRow}>
                   <Plus className="h-4 w-4" />
                   Add another workspace
                 </Button>

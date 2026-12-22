@@ -668,11 +668,18 @@ async def test_spa_serves_built_frontend_assets(tmp_path: Path):
         assert page.status_code == 200, page.text
         assets = re.findall(r'(?:href|src)="(/[^"?]+)"', page.text)
         responses = [await service.http.get(path) for path in assets]
+        unknown = [
+            await service.http.get("/unknown", headers={"Accept": accept})
+            for accept in ("text/html", "application/json")
+        ]
 
     assert sorted(assets) == sorted(
         [*(f"/{p.name}" for p in public_files), "/assets/app.js", "/assets/app.css"]
     )
     assert all(response.status_code == 200 for response in responses)
+    # Browsers get the web UI at unknown addresses, which shows its own message.
+    assert [response.status_code for response in unknown] == [404, 404]
+    assert [response.text == page.text for response in unknown] == [True, False]
 
     async with running_service(dist_dir=tmp_path / "missing") as service:
         missing = await service.http.get("/account")
@@ -920,13 +927,29 @@ async def test_account_api_manages_presets_and_isolation():
         assert forgotten.structured_content["workspaces"] == []
         assert await mcp_status(service, other_tokens["access_token"]) == 401
 
-        # Bob's token signs the browser in as Bob, who cannot see or touch Alice's grants.
+        # Bob's token is refused while Alice is signed in, without being saved.
+        refused = await http.post(
+            "/api/account/workspaces",
+            headers=origin,
+            json={"slug": "stock", "token": "bob-stock"},
+        )
+        assert refused.status_code == 400
+        assert "different OpenHEXA user" in refused.json()["error"]
+        assert (await http.get("/api/account")).json()["session"] == {
+            "user_email": "alice@example.org"
+        }
+        await http.post("/api/account/logout", headers=origin)
+
+        # It then signs the browser in as Bob, who cannot see or touch Alice's grants.
         bob = await http.post(
             "/api/account/workspaces",
             headers=origin,
             json={"slug": "stock", "token": "bob-stock"},
         )
         assert bob.json()["session"] == {"user_email": "bob@example.org"}
+        assert bob.json()["workspaces"] == [
+            {"slug": "stock", "name": "Stock", "token_rejected": False}
+        ]
         assert bob.json()["grants"] == []
         assert "alice-stock" not in bob.text
         await http.delete(f"/api/account/grants/{oldest}", headers=origin)

@@ -46,7 +46,7 @@ export function WorkspaceTokenForm({
           <Label htmlFor="ws-slug">Workspace slug or address</Label>
           <Input
             id="ws-slug"
-            placeholder="my-workspace"
+            placeholder="e.g. malaria-surveillance"
             autoComplete="off"
             required
             value={slug}

@@ -1,8 +1,6 @@
-import { Check, Copy } from "lucide-react";
-import { useState } from "react";
+import { CopyButton } from "@/components/CopyButton";
 import { Layout } from "@/components/Layout";
 import { Alert } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
 export function CliCallbackPage() {
@@ -10,16 +8,8 @@ export function CliCallbackPage() {
   const code = params.get("code") ?? "";
   const state = params.get("state") ?? "";
   const error = params.get("error") ?? "";
-  const [copied, setCopied] = useState(false);
 
   const payload = code && state ? `${code}.${state}` : "";
-
-  async function handleCopy() {
-    if (!payload) return;
-    await navigator.clipboard.writeText(payload);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 2000);
-  }
 
   return (
     <Layout title="Finish CLI login">
@@ -52,10 +42,7 @@ export function CliCallbackPage() {
               <code className="flex-1 overflow-x-auto rounded-md border border-border bg-muted px-3 py-2 font-mono text-xs break-all select-all">
                 {payload}
               </code>
-              <Button type="button" onClick={handleCopy}>
-                {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-                {copied ? "Copied" : "Copy"}
-              </Button>
+              <CopyButton value={payload} label="the code" />
             </div>
             <p className="text-xs text-muted-foreground">
               You can close this tab once your terminal confirms the login.

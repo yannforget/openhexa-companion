@@ -92,6 +92,25 @@ class ApiError(Exception):
         self.status = status
 
 
+def build_not_found_handler(dist_dir: Path | None = None) -> Callable[..., Response]:
+    """Handle unknown addresses: browsers get the web UI's own page, others plain text."""
+    dist = _find_frontend(dist_dir)
+
+    def not_found(request: Request, _exc: Exception) -> Response:
+        wants_page = "text/html" in request.headers.get("accept", "")
+        if wants_page and dist is not None and (dist / "index.html").is_file():
+            return FileResponse(dist / "index.html", status_code=404, headers=SPA_HEADERS)
+        return PlainTextResponse("Not Found", status_code=404)
+
+    return not_found
+
+
+def _find_frontend(dist_dir: Path | None) -> Path | None:
+    return dist_dir or next(
+        (d for d in (_PACKAGED_FRONTEND, _REPO_FRONTEND) if (d / "index.html").is_file()), None
+    )
+
+
 def build_web_routes(
     config: Config,
     store: Store,
@@ -103,9 +122,7 @@ def build_web_routes(
     session_key = config.derive_key("session")
     allowed_origin = _origin(config.public_url)
     secure_cookie = urlsplit(config.public_url).scheme == "https"
-    dist = dist_dir or next(
-        (d for d in (_PACKAGED_FRONTEND, _REPO_FRONTEND) if (d / "index.html").is_file()), None
-    )
+    dist = _find_frontend(dist_dir)
 
     async def get_connect(request: Request) -> Response:
         request_id = request.query_params.get("request", "")
@@ -184,11 +201,7 @@ def build_web_routes(
             owner, workspaces, new_levels = await anyio.to_thread.run_sync(
                 _verify_rows, config, http_transport, new_rows
             )
-            if reused_rows and session is not None and owner.id != session.user_id:
-                raise ApiError(
-                    "The new token belongs to a different OpenHEXA user than your saved "
-                    "workspaces. Use a token from your own account."
-                )
+            _check_token_owner(owner, session)
             user_id, user_email = owner.id, owner.email
             levels.update(new_levels)
         elif session is not None:
@@ -229,13 +242,12 @@ def build_web_routes(
         user, workspace = await anyio.to_thread.run_sync(
             _verify_token, config, http_transport, slug, token
         )
+        _session_id, session = await _current_session(request, store, session_key)
+        _check_token_owner(user, session)
         await anyio.to_thread.run_sync(store.save_workspace, user.id, workspace)
-        session_id, session = await _current_session(request, store, session_key)
         active = Session(user.id, user.email)
         new_session_id: str | None = None
-        if session is None or session.user_id != user.id:
-            if session_id is not None:
-                await anyio.to_thread.run_sync(store.delete_session, session_id)
+        if session is None:
             new_session_id = await anyio.to_thread.run_sync(
                 store.create_session, user.id, user.email
             )
@@ -567,6 +579,15 @@ async def _require_session(
     if session is None:
         raise ApiError("Your session has expired. Sign in again to continue.", status=401)
     return session
+
+
+def _check_token_owner(owner: User, session: Session | None) -> None:
+    """Refuse a token of another user, which would silently switch the browser to their account."""
+    if session is not None and owner.id != session.user_id:
+        raise ApiError(
+            "This token belongs to a different OpenHEXA user than the account you are signed in "
+            "to. To use the other account, sign out from your account page first."
+        )
 
 
 async def _require_oauth_grant(request: Request, store: Store) -> str:

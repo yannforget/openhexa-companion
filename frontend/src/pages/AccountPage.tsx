@@ -1,14 +1,14 @@
 import { useEffect, useState } from "react";
 import { CliSessionsCard } from "@/components/CliSessionsCard";
 import { ClientsCard } from "@/components/ClientsCard";
-import { Layout } from "@/components/Layout";
+import { APP_NAME, Layout } from "@/components/Layout";
 import { SetupCard } from "@/components/SetupCard";
 import { WorkspacesCard } from "@/components/WorkspacesCard";
-import { Alert } from "@/components/ui/badge";
+import { FormError } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import {
   type AccountData,
   ApiError,
-  type PresetId,
   addWorkspace,
   disconnectGrant,
   fetchAccount,
@@ -25,18 +25,35 @@ export function AccountPage() {
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    fetchAccount()
-      .then(setAccount)
-      .catch((err) => setError(err instanceof ApiError ? err.message : "Could not load your account."));
+    void loadAccount();
   }, []);
 
-  async function runAction(action: () => Promise<AccountData>) {
+  async function loadAccount() {
+    setError(null);
+    try {
+      setAccount(await fetchAccount());
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not load your account.");
+    }
+  }
+
+  /** Run an action and show the updated account. Returns whether it succeeded. */
+  async function runAction(action: () => Promise<AccountData>): Promise<boolean> {
     setError(null);
     setBusy(true);
     try {
       setAccount(await action());
+      return true;
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Request failed.");
+      if (err instanceof ApiError && err.status === 401) {
+        // The session ended while the page was open: go back to the sign-in form.
+        setAccount(
+          (current) =>
+            current && { ...current, session: null, workspaces: [], grants: [], cli_sessions: [] },
+        );
+      }
+      setError(err instanceof ApiError ? err.message : "The request failed. Try again.");
+      return false;
     } finally {
       setBusy(false);
     }
@@ -44,7 +61,7 @@ export function AccountPage() {
 
   return (
     <Layout
-      title="OpenHEXA Companion"
+      title={APP_NAME}
       userEmail={account?.session?.user_email}
       version={account?.config.version}
       onLogout={() => runAction(logout)}
@@ -57,10 +74,16 @@ export function AccountPage() {
         </p>
       )}
 
-      {error && <Alert>{error}</Alert>}
+      {error && <FormError>{error}</FormError>}
 
       {!account ? (
-        <p className="text-sm text-muted-foreground">Loading…</p>
+        error ? (
+          <Button type="button" variant="outline" onClick={loadAccount}>
+            Try again
+          </Button>
+        ) : (
+          <p className="text-sm text-muted-foreground">Loading…</p>
+        )
       ) : (
         <>
           <SetupCard mcpUrl={account.config.mcp_url} skillUrl={account.config.skill_url} />
@@ -72,8 +95,8 @@ export function AccountPage() {
                 workspaces={account.workspaces}
                 presets={account.presets}
                 busy={busy}
-                onUpdateGrant={(grantId, workspaces: Record<string, PresetId | null>) =>
-                  runAction(() => updateGrantWorkspaces(grantId, workspaces))
+                onUpdateGrant={(grantId, slug, level) =>
+                  runAction(() => updateGrantWorkspaces(grantId, { [slug]: level }))
                 }
                 onDisconnect={(grantId) => runAction(() => disconnectGrant(grantId))}
               />

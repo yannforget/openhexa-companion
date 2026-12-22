@@ -106,6 +106,7 @@ export function forgetWorkspace(slug: string): Promise<AccountData> {
   });
 }
 
+/** Change the level of the given workspaces for a client. Other workspaces are unaffected. */
 export function updateGrantWorkspaces(
   grantId: string,
   workspaces: Record<string, PresetId | null>,

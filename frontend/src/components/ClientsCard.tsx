@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/dialog";
@@ -10,6 +10,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import type { ClientGrant, PresetId, PresetInfo, StoredWorkspace } from "@/lib/api";
+import { formatDate } from "@/lib/utils";
 
 const NO_ACCESS = "__none__";
 
@@ -18,8 +19,13 @@ interface ClientsCardProps {
   workspaces: StoredWorkspace[];
   presets: PresetInfo[];
   busy: boolean;
-  onUpdateGrant: (grantId: string, workspaces: Record<string, PresetId | null>) => Promise<void>;
-  onDisconnect: (grantId: string) => Promise<void>;
+  onUpdateGrant: (grantId: string, slug: string, level: PresetId | null) => Promise<boolean>;
+  onDisconnect: (grantId: string) => Promise<boolean>;
+}
+
+interface LevelChange {
+  grant: ClientGrant;
+  workspace: StoredWorkspace;
 }
 
 export function ClientsCard({
@@ -32,19 +38,32 @@ export function ClientsCard({
 }: ClientsCardProps) {
   const [confirmGrant, setConfirmGrant] = useState<ClientGrant | null>(null);
 
-  async function handlePresetChange(grant: ClientGrant, slug: string, value: string) {
-    const next: Record<string, PresetId | null> = {};
-    for (const ws of workspaces) {
-      next[ws.slug] = grant.workspaces[ws.slug] ?? null;
+  const [confirmWrite, setConfirmWrite] = useState<LevelChange | null>(null);
+  const [savedSelect, setSavedSelect] = useState<string | null>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+
+  async function saveLevel({ grant, workspace }: LevelChange, level: PresetId | null) {
+    setSavedSelect(null);
+    if (await onUpdateGrant(grant.id, workspace.slug, level)) {
+      setSavedSelect(selectId(grant, workspace));
     }
-    next[slug] = value === NO_ACCESS ? null : (value as PresetId);
-    await onUpdateGrant(grant.id, next);
+  }
+
+  function handleLevelChange(change: LevelChange, value: string) {
+    // The selects stay enabled while saving, as disabling one would lose its focus.
+    if (busy) return;
+    if (value === "write") {
+      // Let the menu close first, so that the dialog can return focus to the select.
+      window.setTimeout(() => setConfirmWrite(change));
+    } else {
+      void saveLevel(change, value === NO_ACCESS ? null : (value as PresetId));
+    }
   }
 
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Connected clients</CardTitle>
+        <CardTitle ref={titleRef}>Connected clients</CardTitle>
         <CardDescription>
           Choose what each client can access. The permission level applies to{" "}
           <code className="text-xs">hexa</code> commands, as MCP tools are always read-only, and changes
@@ -79,6 +98,7 @@ export function ClientsCard({
                     size="sm"
                     disabled={busy}
                     className="text-destructive border-destructive/30 hover:bg-destructive/5"
+                    aria-label={`Disconnect ${grant.name}`}
                     onClick={() => setConfirmGrant(grant)}
                   >
                     Disconnect
@@ -91,30 +111,39 @@ export function ClientsCard({
                     return (
                       <div
                         key={ws.slug}
-                        className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5"
+                        className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:gap-3"
                       >
-                        <div className="min-w-0">
+                        <div className="min-w-0 flex-1">
                           <span className="text-sm font-medium">{ws.name}</span>{" "}
-                          <code className="text-xs text-muted-foreground">{ws.slug}</code>
+                          <code className="block text-xs wrap-anywhere text-muted-foreground sm:inline">{ws.slug}</code>
                         </div>
-                        <div className="w-44">
-                          <Select
-                            value={current}
-                            disabled={busy}
-                            onValueChange={(value) => handlePresetChange(grant, ws.slug, value)}
-                          >
-                            <SelectTrigger aria-label={`Permission for ${ws.slug}`}>
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value={NO_ACCESS}>No access</SelectItem>
-                              {presets.map((preset) => (
-                                <SelectItem key={preset.id} value={preset.id}>
-                                  {preset.label}
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
+                        <div className="flex shrink-0 items-center gap-2 sm:flex-row-reverse">
+                          <div className="w-44">
+                            <Select
+                              value={current}
+                              onValueChange={(value) =>
+                                handleLevelChange({ grant, workspace: ws }, value)
+                              }
+                            >
+                              <SelectTrigger
+                                id={selectId(grant, ws)}
+                                aria-label={`Permission of ${grant.name} for ${ws.name}`}
+                              >
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value={NO_ACCESS}>No access</SelectItem>
+                                {presets.map((preset) => (
+                                  <SelectItem key={preset.id} value={preset.id}>
+                                    {preset.label}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          </div>
+                          <span role="status" className="text-xs text-muted-foreground">
+                            {savedSelect === selectId(grant, ws) && "Saved"}
+                          </span>
                         </div>
                       </div>
                     );
@@ -139,7 +168,23 @@ export function ClientsCard({
           if (!confirmGrant) return;
           const id = confirmGrant.id;
           setConfirmGrant(null);
-          await onDisconnect(id);
+          if (await onDisconnect(id)) titleRef.current?.focus();
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmWrite !== null}
+        title={`Give ${confirmWrite?.grant.name ?? ""} write access to ${confirmWrite?.workspace.name ?? ""}?`}
+        description={presets.find((preset) => preset.id === "write")?.description ?? ""}
+        confirmLabel="Give write access"
+        destructive={false}
+        onOpenChange={(open) => {
+          if (!open) setConfirmWrite(null);
+        }}
+        onConfirm={() => {
+          if (!confirmWrite) return;
+          setConfirmWrite(null);
+          void saveLevel(confirmWrite, "write");
         }}
       />
     </Card>
@@ -159,6 +204,6 @@ function PresetLegend({ presets }: { presets: PresetInfo[] }) {
   );
 }
 
-function formatDate(iso: string): string {
-  return iso.slice(0, 10);
+function selectId(grant: ClientGrant, workspace: StoredWorkspace): string {
+  return `permission-${grant.id}-${workspace.slug}`;
 }

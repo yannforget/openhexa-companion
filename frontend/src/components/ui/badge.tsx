@@ -1,9 +1,9 @@
 import { type VariantProps, cva } from "class-variance-authority";
-import { type ComponentProps, type HTMLAttributes, type ReactNode, useEffect, useRef } from "react";
-import { cn } from "@/lib/utils";
+import type { ComponentProps, HTMLAttributes, ReactNode } from "react";
+import { cn, focusOnMount } from "@/lib/utils";
 
 const badgeVariants = cva(
-  "inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium",
+  "inline-flex items-center whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-medium",
   {
     variants: {
       variant: {
@@ -49,10 +49,8 @@ export function Alert({
 
 /** Error of a submitted form. Takes focus when it appears, which also scrolls to it. */
 export function FormError({ children }: { children: ReactNode }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => ref.current?.focus(), []);
   return (
-    <Alert ref={ref} tabIndex={-1}>
+    <Alert ref={focusOnMount} tabIndex={-1}>
       {children}
     </Alert>
   );

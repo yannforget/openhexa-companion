@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { AccessTokensLink, WorkspaceTokenForm } from "@/components/WorkspaceTokenForm";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -12,7 +12,7 @@ interface WorkspacesCardProps {
   workspaces: StoredWorkspace[];
   busy: boolean;
   onAddWorkspace: (slug: string, token: string) => Promise<void>;
-  onForgetWorkspace: (slug: string) => Promise<void>;
+  onForgetWorkspace: (slug: string) => Promise<boolean>;
 }
 
 export function WorkspacesCard({
@@ -24,13 +24,14 @@ export function WorkspacesCard({
   onForgetWorkspace,
 }: WorkspacesCardProps) {
   const [confirmForget, setConfirmForget] = useState<StoredWorkspace | null>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
 
   return (
     <div className="space-y-6">
       {signedIn && (
         <Card>
           <CardHeader>
-            <CardTitle>Workspaces</CardTitle>
+            <CardTitle ref={titleRef}>Workspaces</CardTitle>
             <CardDescription>
               Workspaces you have added to Companion. Removing a workspace deletes its token from this
               server and revokes its active CLI sessions, but the token remains valid in OpenHEXA.
@@ -46,13 +47,13 @@ export function WorkspacesCard({
                 {workspaces.map((ws) => (
                   <li
                     key={ws.slug}
-                    className="flex flex-wrap items-center justify-between gap-3 px-3 py-3 text-sm"
+                    className="flex items-center justify-between gap-3 px-3 py-3 text-sm"
                   >
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                       <span className="font-medium">{ws.name}</span>
-                      <code className="text-xs text-muted-foreground">{ws.slug}</code>
+                      <code className="text-xs wrap-anywhere text-muted-foreground">{ws.slug}</code>
                       {ws.token_rejected && (
-                        <Badge variant="destructive">Token rejected, replace it below</Badge>
+                        <Badge variant="destructive">Token rejected</Badge>
                       )}
                     </div>
                     <Button
@@ -60,7 +61,8 @@ export function WorkspacesCard({
                       variant="outline"
                       size="sm"
                       disabled={busy}
-                      className="text-destructive border-destructive/30 hover:bg-destructive/5"
+                      className="text-destructive border-destructive/30 hover:bg-destructive/5 shrink-0"
+                      aria-label={`Remove ${ws.name}`}
                       onClick={() => setConfirmForget(ws)}
                     >
                       Remove
@@ -83,6 +85,8 @@ export function WorkspacesCard({
         </CardHeader>
         <CardContent>
           <WorkspaceTokenForm
+            // Start afresh after signing in or out, without the previous error.
+            key={String(signedIn)}
             submitLabel={signedIn ? "Add workspace" : "Sign in"}
             disabled={busy}
             onSubmit={onAddWorkspace}
@@ -103,7 +107,7 @@ export function WorkspacesCard({
           if (!confirmForget) return;
           const target = confirmForget.slug;
           setConfirmForget(null);
-          await onForgetWorkspace(target);
+          if (await onForgetWorkspace(target)) titleRef.current?.focus();
         }}
       />
     </div>
