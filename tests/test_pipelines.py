@@ -11,6 +11,7 @@ import pytest
 
 from openhexa.companion import APIError, Client, InvalidInputError, NotFoundError
 from openhexa.companion.pipelines import package_pipeline
+from openhexa.companion.runs import Run
 
 # Pipeline of the demo workspace with several versions and finished runs.
 DEMO_PIPELINE = "pi-demo-monthly-quality"
@@ -71,6 +72,19 @@ def test_package_pipeline_reports_syntax_errors(tmp_path: Path):
 
     with pytest.raises(InvalidInputError, match="line 1"):
         package_pipeline(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("status", "finished"),
+    [("queued", False), ("running", False), ("success", True), ("failed", True), ("new", False)],
+)
+def test_run_knows_whether_it_finished(status: str, finished: bool):
+    run = Run.model_validate(
+        {"id": "run", "pipeline": {"code": "etl"}, "status": status, "progress": 0}
+    )
+
+    assert run.status == status
+    assert run.finished is finished
 
 
 @pytest.mark.workspace

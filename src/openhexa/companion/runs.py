@@ -151,7 +151,8 @@ class Run(ApiModel):
 
     id: str
     pipeline: str = Field(validation_alias=AliasPath("pipeline", "code"))
-    status: RunStatus | str
+    # Tries RunStatus first: by default Pydantic keeps any string as a plain str.
+    status: RunStatus | str = Field(union_mode="left_to_right")
     started_at: datetime | None = Field(default=None, validation_alias="executionDate")
     duration: int = 0
     trigger: str | None = Field(default=None, validation_alias="triggerMode")
