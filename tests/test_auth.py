@@ -131,7 +131,7 @@ def test_loopback_login_and_client_from_env_auto_refresh(isolated_auth_dirs: Pat
             redirect = _approve_in_browser(
                 transport,
                 authorize_url,
-                workspaces=[{"slug": "cases", "token": "alice-cases", "preset": "builder"}],
+                workspaces=[{"slug": "cases", "token": "alice-cases", "preset": "write"}],
             )
             # Hit the real local loopback callback server opened by `companion_auth.login()`.
             with httpx2.Client(timeout=5) as browser:

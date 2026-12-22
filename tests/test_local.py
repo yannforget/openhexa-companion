@@ -476,9 +476,9 @@ def test_local_run_mints_and_revokes_scoped_proxy_session(
 
     assert default_res.exit_code == 0, default_res.output
     assert write_res.exit_code == 0, write_res.output
-    assert minted == ["read_only", "builder"]
-    assert seen_tokens == ["hcs_read_only", "hcs_builder"]
-    assert revoked == ["sess-read_only", "sess-builder"]
+    assert minted == ["read_only", "write"]
+    assert seen_tokens == ["hcs_read_only", "hcs_write"]
+    assert revoked == ["sess-read_only", "sess-write"]
 
 
 def test_pull_connection_scaffold_and_step_up_approval(

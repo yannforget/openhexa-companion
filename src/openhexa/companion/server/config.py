@@ -88,15 +88,14 @@ class Config:
 
 
 class Level(StrEnum):
-    """Ordered permission ceiling for CLI sessions on a workspace (`read_only < builder < full`).
+    """Ordered permission level for CLI sessions on a workspace (`read_only < write`).
 
-    Direct MCP tools are always read-only; this level controls what `hexa` CLI sessions
-    are allowed to do through the guardrailed `/graphql/` proxy.
+    Direct MCP tools are always read-only; this level controls whether `hexa` CLI sessions
+    may only read or also write through the `/graphql/` proxy.
     """
 
     READ_ONLY = "read_only"
-    BUILDER = "builder"
-    FULL = "full"
+    WRITE = "write"
 
     # Override all four comparisons: StrEnum inherits str's lexicographic ordering, so
     # `@functools.total_ordering` would leave `<=`, `>`, `>=` comparing strings instead.
@@ -123,8 +122,7 @@ class Level(StrEnum):
 
 _LEVEL_RANK: dict[Level, int] = {
     Level.READ_ONLY: 0,
-    Level.BUILDER: 1,
-    Level.FULL: 2,
+    Level.WRITE: 1,
 }
 
 
@@ -147,24 +145,16 @@ PRESETS: tuple[PresetInfo, ...] = (
         ),
     ),
     PresetInfo(
-        id=Level.BUILDER,
-        label="Builder",
+        id=Level.WRITE,
+        label="Write",
         description=(
-            "Direct MCP stays read-only. CLI sessions can edit docs and saved queries, "
-            "publish datasets, upload private files and publish private webapps."
-        ),
-    ),
-    PresetInfo(
-        id=Level.FULL,
-        label="Full",
-        description=(
-            "Everything in Builder, plus CLI sessions can run and deploy pipelines, delete "
-            "items and publish public webapps or files. Secrets always stay hidden."
+            "Direct MCP stays read-only. CLI sessions can write datasets, files, webapps, "
+            "saved queries, docs and pipelines. Secrets always stay hidden."
         ),
     ),
 )
 
-DEFAULT_LEVEL = Level.BUILDER
+DEFAULT_LEVEL = Level.READ_ONLY
 
 
 def _check_url(name: str, url: str) -> str:

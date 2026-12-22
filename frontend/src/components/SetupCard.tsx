@@ -59,7 +59,7 @@ export function SetupCard({ mcpUrl, skillUrl }: SetupCardProps) {
             rel="noopener noreferrer"
             className="text-primary underline-offset-4 hover:underline"
           >
-            openhexa-cli / openhexa-mcp skills
+            openhexa-companion skill
           </a>
           . Tokens are stored encrypted on this server; revoke them in OpenHEXA when no longer
           needed.

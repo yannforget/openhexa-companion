@@ -15,8 +15,8 @@ that talks to OpenHEXA through Companion's GraphQL proxy:
 
 - `openhexa_create_cli_session` mints a read-only session.
 - `openhexa_request_cli_write_session` prompts you for approval in the client UI and
-  mints a `builder` or `full` session, capped by the workspace's permission level on
-  the server's account page.
+  mints a `write` session (requires the workspace to be set to `Write` on the server's
+  account page).
 
 See [Access and permissions](access.md) for what each permission level allows, how to
 manage workspaces and revoke sessions on the account page, and trust considerations.

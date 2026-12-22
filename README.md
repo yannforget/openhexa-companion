@@ -36,9 +36,9 @@ pipelines, or static webapps.
 - **[`openhexa.companion` Python library](#in-python):** the typed Python client
   underneath both the CLI and the server, usable directly in any Python code (scripts,
   libraries, services, or pipelines).
-- **Agent skills (`openhexa-mcp`, `openhexa-cli`):** downloadable skills that give AI
-  clients and coding agents context on OpenHEXA's data model, local testing, and safe
-  workspace workflows.
+- **Agent skill (`openhexa-companion`):** a downloadable skill that gives AI clients
+  and coding agents context on OpenHEXA's data model, local testing, and workspace
+  workflows across both MCP and `hexa`.
 
 > **Getting a workspace token:** Both the Companion server and direct `hexa` setups use
 > a workspace token. In OpenHEXA, open your workspace, go to **Pipelines → Create**, and
@@ -50,8 +50,7 @@ pipelines, or static webapps.
 
 The MCP server is built for chat clients with a code sandbox, such as Claude. Instead of
 sending dataset rows through the chat, it gives the client temporary links to dataset
-files so it can analyse full CSV or Parquet files in Python and cross-check them against
-database tables.
+files so it can analyse full CSV or Parquet files in Python alongside database queries.
 
 What you can ask your AI client to do:
 
@@ -77,15 +76,15 @@ approved CLI write session.
 3. Allow the client's code sandbox to reach your OpenHEXA storage host
    (`storage.googleapis.com` for hosted OpenHEXA, plus `extensions.duckdb.org` if using
    DuckDB on Parquet; see [Analysing dataset files](docs/mcp.md#analysing-dataset-files)).
-4. Download `openhexa-mcp.zip` from the
+4. Download `openhexa-companion.zip` from the
    [latest release](https://github.com/yannforget/openhexa-companion/releases/latest) and
    upload it as a skill in your client. The skill teaches the client how OpenHEXA
    workspaces work and how to investigate data and runs.
 
 See [MCP](docs/mcp.md) for chat client details, [Access and permissions](docs/access.md)
-for workspace levels and `/account`, the [MCP tool reference](docs/mcp-tools.md) for the
-full list of tools, and [Deploying the Companion server](docs/deployment.md) to host your
-own instance.
+for workspace permission levels and the account page, the
+[MCP tool reference](docs/mcp-tools.md) for the full list of tools, and
+[Deploying the Companion server](docs/deployment.md) to host your own instance.
 
 ---
 
@@ -124,10 +123,10 @@ OPENHEXA_WORKSPACE=my-workspace
 ```
 
 `hexa` and `Client.from_env()` automatically mint and refresh short-lived proxy
-sessions. You can adjust workspace permission levels or revoke a device anytime on the
-Companion `/account` page (see [Access and permissions](docs/access.md)). Over SSH or on
-headless machines, `hexa auth login --no-browser` prints a URL and accepts a one-time
-code from your browser.
+sessions. You can change workspace permission levels or revoke a device anytime on the
+Companion server's account page (see [Access and permissions](docs/access.md)). Over SSH
+or on headless machines, `hexa auth login --no-browser` prints a URL and accepts a
+one-time code from your browser.
 
 **Option 2: Direct OpenHEXA workspace token in `.env`**
 
@@ -256,14 +255,15 @@ $ hexa datasets show malaria-cases --json
 
 ### Using `hexa` with coding agents
 
-Coding agents can use `hexa` directly. Pairing it with the
-[`openhexa-cli` skill](skills/openhexa-cli/) teaches the agent OpenHEXA's data model,
-local testing with `hexa local run`, and when to ask before writing to a workspace.
+Coding agents can use `hexa` directly. Installing the
+[`openhexa-companion` skill](skills/openhexa-companion/) gives the agent context on
+OpenHEXA's data model, local testing with `hexa local run`, and workspace workflows.
 
-Download `openhexa-cli.zip` from the
+Download `openhexa-companion.zip` from the
 [latest release](https://github.com/yannforget/openhexa-companion/releases/latest) and
-extract it into your agent's skills directory (for example `~/.claude/skills/openhexa-cli`
-for Claude Code, or `.agents/skills/openhexa-cli` in a project).
+extract it into your agent's skills directory (for example
+`~/.claude/skills/openhexa-companion` for Claude Code, or
+`.agents/skills/openhexa-companion` in a project).
 
 ---
 
@@ -294,6 +294,15 @@ pipelines, runs, and webapps. For writing pipeline definitions themselves, use t
 [OpenHEXA SDK](https://github.com/BLSQ/openhexa-sdk-python).
 
 ---
+
+## Documentation
+
+- [Access and permissions](docs/access.md): Companion sign-in, permission levels, and the account page
+- [MCP](docs/mcp.md): chat client setup, sandbox domains, and file analysis
+- [Local pipeline runs](docs/local-runs.md): running pipelines locally in containers
+- [Deploying from CI](docs/ci.md): GitHub Actions workflows for pipelines and webapps
+- [Deploying the Companion server](docs/deployment.md): self-hosting and Fly.io
+- [CLI reference](docs/cli.md) and [MCP tool reference](docs/mcp-tools.md)
 
 ## Development
 

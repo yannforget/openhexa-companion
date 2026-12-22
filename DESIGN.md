@@ -31,7 +31,7 @@ flowchart LR
 | CLI | `src/openhexa/companion/cli/` | The `hexa` command, including local pipeline runs |
 | Server | `src/openhexa/companion/server/` | OAuth, permission checks, read-only MCP tools, GraphQL proxy, and `/api/*` |
 | Frontend | `frontend/` | Small React UI for `/connect` and `/account` |
-| Skills | `skills/` | `openhexa-cli` and `openhexa-mcp` agent skills, attached to GitHub releases |
+| Skills | `skills/` | `openhexa-companion` agent skill, attached to GitHub releases |
 
 Everything lives in one repository because the parts evolve together and share safety
 nets (for example, proxy tests verify that every GraphQL operation used by the library
@@ -86,14 +86,13 @@ project `.env` files.
 
 The Companion server narrows that surface in two ways:
 
-- **Three ordered levels (`read_only < builder < full`).** We chose three nested levels
-  over fine-grained per-action checkboxes so permissions stay easy to understand on the
-  account page. Routine publishing (dataset versions, private files, private webapps,
-  workspace docs, saved queries) lives in `builder`, while destructive actions,
-  pipeline runs and deploys, and anything that exposes data publicly require `full`.
-  Every proxied request is capped at the lower of the session level and the current
-  workspace level, so lowering a level or revoking a device or session takes effect
-  immediately.
+- **Two ordered levels (`read_only < write`).** We chose two simple levels (defaulting
+  to `read_only`) over fine-grained per-action checkboxes so permissions stay obvious on
+  the account page. Direct MCP tools are always read-only; `write` allows `hexa` CLI
+  sessions to modify the workspace (datasets, files, webapps, docs, saved queries,
+  pipelines, and deletes). Every proxied request is capped at the lower of the session
+  level and the current workspace level, so downgrading to `read_only` or revoking a
+  device or session takes effect immediately.
 - **GraphQL inspection rather than blocking all mutations.** In OpenHEXA's schema, some
   mutations are read-only (such as requesting a download URL), while some queries
   expose secrets (database passwords, webhook URLs, connection secrets, pipeline

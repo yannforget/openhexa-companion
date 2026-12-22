@@ -361,7 +361,7 @@ def run(
     run_session = None
     run_token = config.token
     if config.is_companion_login:
-        run_level = "builder" if allow_remote_writes else "read_only"
+        run_level = "write" if allow_remote_writes else "read_only"
         run_session = mint_session(config.url, config.workspace, level=run_level, cache=False)
         run_token = run_session.token
         note(f"Proxy session: {run_session.level} (server-enforced)")

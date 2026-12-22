@@ -21,13 +21,11 @@ workspace. Direct MCP tools are always read-only; the workspace level controls w
 `hexa` CLI sessions (local or in an agent sandbox) are allowed to do through the
 Companion server's GraphQL proxy:
 
-- **Read-only:** read datasets, files, database tables and read-only SQL, saved queries,
-  pipelines, runs, and webapps. No changes to the workspace.
-- **Builder** *(default)*: Read-only plus editing workspace docs and saved queries,
-  publishing dataset versions, uploading private workspace files, and publishing private
-  webapps. Deletes, public exposure, pipeline runs/deploys, and secret reads stay off.
-- **Full:** Builder plus running and deploying pipelines, deleting items, and publishing
-  public webapps or `public/` workspace files.
+- **Read-only** *(default)*: read datasets, files, database tables and read-only SQL,
+  saved queries, pipelines, runs, and webapps. No changes to the workspace.
+- **Write:** everything in Read-only, plus editing workspace docs and saved queries,
+  publishing datasets, uploading files, publishing webapps, running and deploying
+  pipelines, and deleting items.
 
 Raw database passwords, webhook URLs, connection secrets, and pipeline parameter values
 stay hidden through the proxy at every level.

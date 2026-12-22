@@ -3,7 +3,7 @@
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Annotated, Literal
+from typing import Annotated
 
 import anyio.to_thread
 import httpx2
@@ -231,25 +231,15 @@ def _register_cli_sessions(server: MCPServer, access: Access) -> None:
                 description="Short description of the changes to be made, shown to the user.",
             ),
         ],
-        level: Annotated[
-            Literal["builder", "full"],
-            Field(
-                description="Permission level needed: 'builder' for editing docs/queries, "
-                "publishing datasets, uploading private files and publishing private webapps; "
-                "'full' for running/deploying pipelines, deletes or publishing public items."
-            ),
-        ] = "builder",
     ) -> CliSessionResult:
         """Mint a short-lived write-enabled session for `hexa` after user approval.
 
-        The requested level must not exceed the workspace's permission preset on the
-        account page. Defaults to 'builder' so routine publishes stay below 'full'
-        unless pipeline runs, deploys, deletes or public publishing are explicitly
-        needed. The token is valid for 2 hours, pinned to `workspace`, and can be
-        revoked immediately on the account page.
+        Requires the workspace to be set to 'write' on the account page. The token is
+        valid for 2 hours, pinned to `workspace`, and can be revoked immediately on the
+        account page.
         """
         del reason  # Surfaced to the user in the client's approval prompt.
-        issued = await access.create_cli_session(workspace, Level(level))
+        issued = await access.create_cli_session(workspace, Level.WRITE)
         return _cli_session_result(access.public_url, issued)
 
 

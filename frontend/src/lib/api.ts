@@ -1,6 +1,6 @@
 /** Typed client for the companion server's `/api/*` JSON endpoints. */
 
-export type PresetId = "read_only" | "builder" | "full";
+export type PresetId = "read_only" | "write";
 
 export interface PresetInfo {
   id: PresetId;

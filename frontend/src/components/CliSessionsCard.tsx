@@ -5,8 +5,7 @@ import type { ActiveCliSession, PresetId } from "@/lib/api";
 
 const LEVEL_LABELS: Record<PresetId, string> = {
   read_only: "Read-only",
-  builder: "Builder",
-  full: "Full",
+  write: "Write",
 };
 
 interface CliSessionsCardProps {

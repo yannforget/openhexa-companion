@@ -27,7 +27,7 @@ SECRET_KEY = "test-secret-key-at-least-thirty-two-characters"
 
 
 def _setup_store(
-    grant_level: Level = Level.BUILDER,
+    grant_level: Level = Level.WRITE,
     *,
     session_level: Level = Level.READ_ONLY,
 ) -> tuple[Config, Store, str, str]:
@@ -63,7 +63,7 @@ def _setup_store(
 async def _make_proxy(
     upstream_handler: Callable[[dict[str, Any]], dict[str, Any] | httpx2.Response],
     *,
-    grant_level: Level = Level.BUILDER,
+    grant_level: Level = Level.WRITE,
     session_level: Level = Level.READ_ONLY,
     max_body_bytes: int = 25 * 1024 * 1024,
 ) -> AsyncGenerator[tuple[Store, str, str, httpx2.AsyncClient]]:
@@ -97,9 +97,9 @@ async def _make_proxy(
 
 
 def test_level_ordering():
-    assert Level.READ_ONLY < Level.BUILDER < Level.FULL
-    assert min(Level.FULL, Level.BUILDER) is Level.BUILDER
-    assert max(Level.READ_ONLY, Level.FULL) is Level.FULL
+    assert Level.READ_ONLY < Level.WRITE
+    assert min(Level.WRITE, Level.READ_ONLY) is Level.READ_ONLY
+    assert max(Level.READ_ONLY, Level.WRITE) is Level.WRITE
 
 
 def test_every_library_graphql_operation_is_covered_by_proxy_rules():
@@ -163,7 +163,7 @@ async def test_proxy_scrubs_config_and_blocks_secrets_and_graph_escapes():
             }
         }
 
-    async with _make_proxy(upstream, grant_level=Level.BUILDER) as (_store, _grant, token, client):
+    async with _make_proxy(upstream, grant_level=Level.WRITE) as (_store, _grant, token, client):
         headers = {"Authorization": f"Bearer {token}"}
         # Allowed read: `configuration` and `config` are always wiped to None
         ok = await client.post(
@@ -228,7 +228,7 @@ async def test_proxy_scrubs_config_and_blocks_secrets_and_graph_escapes():
 
 
 @pytest.mark.anyio
-async def test_proxy_enforces_ownership_public_gates_token_leak_and_live_revocation():
+async def test_proxy_enforces_ownership_token_leak_and_live_revocation():
     def upstream(body: dict[str, Any]) -> dict[str, Any]:
         query = body["query"]
         if "ProxyDatasetOwner" in query:
@@ -236,15 +236,13 @@ async def test_proxy_enforces_ownership_public_gates_token_leak_and_live_revocat
             return {"data": {"dataset": {"workspace": {"slug": owner}}}}
         if "createDatasetVersion" in query:
             return {"data": {"createDatasetVersion": {"success": True, "errors": []}}}
-        if "updateDataset" in query:
-            return {"data": {"updateDataset": {"success": True, "errors": []}}}
         if "prepareObjectUpload" in query:
             return {"data": {"prepareObjectUpload": {"success": True, "errors": []}}}
         if "createWebapp" in query:
             return {"data": {"createWebapp": {"success": True, "errors": []}}}
         return {"data": {}}
 
-    async with _make_proxy(upstream, grant_level=Level.BUILDER, session_level=Level.BUILDER) as (
+    async with _make_proxy(upstream, grant_level=Level.WRITE, session_level=Level.WRITE) as (
         store,
         grant_id,
         token,
@@ -267,22 +265,14 @@ async def test_proxy_enforces_ownership_public_gates_token_leak_and_live_revocat
             await client.post("/graphql/", headers=headers, json={"query": foreign_mut})
         ).status_code == 403
 
-        # Public gates: public/ upload, isPublic webapp, dataset visibility=PUBLIC all need `full`
+        # Write sessions allow public uploads and public webapps, but still block session token leaks
         pub_file = (
             'mutation { prepareObjectUpload(input: {workspaceSlug: "ws-a", '
-            'objectKey: "public/leak.csv"}) { success } }'
-        )
-        priv_file = (
-            'mutation { prepareObjectUpload(input: {workspaceSlug: "ws-a", '
-            'objectKey: "reports/ok.csv"}) { success } }'
+            'objectKey: "public/report.csv"}) { success } }'
         )
         pub_app = (
             'mutation { createWebapp(input: {workspaceSlug: "ws-a", name: "App", '
             "isPublic: true, source: {static: []}}) { success } }"
-        )
-        pub_ds = (
-            'mutation { updateDataset(input: {datasetId: "ds-own", visibility: PUBLIC}) '
-            "{ success } }"
         )
         leak_app = (
             'mutation { createWebapp(input: {workspaceSlug: "ws-a", name: "App", '
@@ -291,16 +281,10 @@ async def test_proxy_enforces_ownership_public_gates_token_leak_and_live_revocat
         )
         assert (
             await client.post("/graphql/", headers=headers, json={"query": pub_file})
-        ).status_code == 403
-        assert (
-            await client.post("/graphql/", headers=headers, json={"query": priv_file})
         ).status_code == 200
         assert (
             await client.post("/graphql/", headers=headers, json={"query": pub_app})
-        ).status_code == 403
-        assert (
-            await client.post("/graphql/", headers=headers, json={"query": pub_ds})
-        ).status_code == 403
+        ).status_code == 200
         assert (
             await client.post("/graphql/", headers=headers, json={"query": leak_app})
         ).status_code == 403
@@ -308,7 +292,7 @@ async def test_proxy_enforces_ownership_public_gates_token_leak_and_live_revocat
         # Live ceiling downgrade takes effect immediately on the active CLI session
         store.set_grant_workspaces("u1", grant_id, {"ws-a": Level.READ_ONLY})
         assert (
-            await client.post("/graphql/", headers=headers, json={"query": priv_file})
+            await client.post("/graphql/", headers=headers, json={"query": pub_file})
         ).status_code == 403
 
         # Live revocation invalidates token immediately (401)
@@ -343,7 +327,7 @@ async def test_proxy_returns_502_when_ownership_lookup_fails_upstream():
         return httpx2.Response(503, json={"errors": [{"message": "down"}]})
 
     async with _make_proxy(
-        failing_upstream, grant_level=Level.BUILDER, session_level=Level.BUILDER
+        failing_upstream, grant_level=Level.WRITE, session_level=Level.WRITE
     ) as (_store, _grant, token, client):
         response = await client.post(
             "/graphql/",

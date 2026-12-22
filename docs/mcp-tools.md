@@ -35,7 +35,7 @@ and [MCP](mcp.md) for how access works.
 | Tool | Description | Arguments |
 | --- | --- | --- |
 | `openhexa_create_cli_session` | Mint a short-lived read-only `hexa` session for a shell sandbox | |
-| `openhexa_request_cli_write_session` *(write)* | Mint a `builder` or `full` `hexa` session after user approval | `reason*`, `level` |
+| `openhexa_request_cli_write_session` *(write)* | Mint a write-enabled `hexa` session after user approval | `reason*` |
 
 ## Datasets
 

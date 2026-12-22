@@ -14,7 +14,7 @@ models that see only a list of names and descriptions.
     workflows.
   - Server instructions are a short orientation: what OpenHEXA is, where to start,
     using CLI sessions for writes, and where to get the skill.
-  - The `openhexa-mcp` skill holds workflows and judgement.
+  - The `openhexa-companion` skill holds workflows and judgement.
 - Naming and shape:
   - Tools are `openhexa_<verb>_<noun>` (read verbs such as `list`, `get`, `read`,
     `search`, `query`, plus `create`/`request` for CLI sessions).
@@ -37,8 +37,8 @@ models that see only a list of names and descriptions.
 ## Proxy, auth, and store
 
 - Keep the access model and security invariants in [DESIGN.md](../DESIGN.md).
-- Keep permissions to the three ordered levels (`read_only < builder < full`), enforced
-  as `min(session.level, grant.level)`.
+- Keep permissions to the two ordered levels (`read_only < write`, default `read_only`),
+  enforced as `min(session.level, grant.level)`.
 - Every GraphQL operation used by the library must have a matching proxy rule (verified
   by `tests/test_proxy.py`). Update the proxy allowlist and tests whenever adding or
   changing a library GraphQL query or mutation.
@@ -48,6 +48,5 @@ models that see only a list of names and descriptions.
 ## Frontend
 
 - `frontend/` exists only for OAuth consent (`/connect`) and workspace/session
-  management (`/account`). Keep copy aligned with the three permission levels and the
-  read-only MCP / proxied CLI model, and avoid adding heavy client state or
-  dependencies.
+  management (`/account`). Keep copy aligned with the `read_only` / `write` model and
+  avoid adding heavy client state or dependencies.

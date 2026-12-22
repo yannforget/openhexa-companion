@@ -66,9 +66,6 @@ FORBIDDEN_FIELDS = frozenset(
 # responses; aliasing them is rejected so key-name wiping cannot be bypassed.
 SCRUBBED_FIELDS = frozenset({"config", "configuration"})
 
-# Webapp viewer scopes that allow modifying the workspace; gated behind `Level.FULL`.
-_WEBAPP_WRITE_SCOPES = frozenset({"DATASETS_WRITE", "FILES_WRITE", "PIPELINES_RUN"})
-
 
 class ProxyRejectedError(Exception):
     """A GraphQL request rejected by the proxy, with an HTTP status and GraphQL error code."""
@@ -131,46 +128,43 @@ MUTATION_RULES: dict[str, FieldRule] = {
     "prepareVersionFileDownload": FieldRule(
         Level.READ_ONLY, ownership=("dataset_file_readable", "input.fileId")
     ),
-    # Builder: documentation, saved queries, datasets, private files & private webapps
-    "updateWorkspace": FieldRule(Level.BUILDER, workspace_arg="input.slug"),
-    "updateDataset": FieldRule(Level.BUILDER, ownership=("dataset", "input.datasetId")),
-    "setMetadataAttribute": FieldRule(
-        Level.BUILDER, ownership=("metadata_target", "input.targetId")
-    ),
+    # Write mutations
+    "updateWorkspace": FieldRule(Level.WRITE, workspace_arg="input.slug"),
+    "updateDataset": FieldRule(Level.WRITE, ownership=("dataset", "input.datasetId")),
+    "setMetadataAttribute": FieldRule(Level.WRITE, ownership=("metadata_target", "input.targetId")),
     "deleteMetadataAttribute": FieldRule(
-        Level.BUILDER, ownership=("metadata_target", "input.targetId")
+        Level.WRITE, ownership=("metadata_target", "input.targetId")
     ),
-    "createSavedQuery": FieldRule(Level.BUILDER, workspace_arg="input.workspaceSlug"),
-    "createDataset": FieldRule(Level.BUILDER, workspace_arg="input.workspaceSlug"),
-    "createDatasetVersion": FieldRule(Level.BUILDER, ownership=("dataset", "input.datasetId")),
+    "createSavedQuery": FieldRule(Level.WRITE, workspace_arg="input.workspaceSlug"),
+    "createDataset": FieldRule(Level.WRITE, workspace_arg="input.workspaceSlug"),
+    "createDatasetVersion": FieldRule(Level.WRITE, ownership=("dataset", "input.datasetId")),
     "generateDatasetUploadUrl": FieldRule(
-        Level.BUILDER, ownership=("dataset_version", "input.versionId")
+        Level.WRITE, ownership=("dataset_version", "input.versionId")
     ),
     "createDatasetVersionFile": FieldRule(
-        Level.BUILDER, ownership=("dataset_version", "input.versionId")
+        Level.WRITE, ownership=("dataset_version", "input.versionId")
     ),
-    "prepareObjectUpload": FieldRule(Level.BUILDER, workspace_arg="input.workspaceSlug"),
-    "createWebapp": FieldRule(
-        Level.BUILDER, workspace_arg="input.workspaceSlug", large_payload=True
-    ),
-    "updateWebapp": FieldRule(Level.BUILDER, ownership=("webapp", "input.id"), large_payload=True),
-    # Full: pipeline runs/deploys, deletes and public exposure
-    "runPipeline": FieldRule(Level.FULL, ownership=("pipeline", "input.id")),
-    "stopPipeline": FieldRule(Level.FULL, ownership=("pipeline_run", "input.runId")),
+    "prepareObjectUpload": FieldRule(Level.WRITE, workspace_arg="input.workspaceSlug"),
+    "createWebapp": FieldRule(Level.WRITE, workspace_arg="input.workspaceSlug", large_payload=True),
+    "updateWebapp": FieldRule(Level.WRITE, ownership=("webapp", "input.id"), large_payload=True),
+    "runPipeline": FieldRule(Level.WRITE, ownership=("pipeline", "input.id")),
+    "stopPipeline": FieldRule(Level.WRITE, ownership=("pipeline_run", "input.runId")),
     "createPipeline": FieldRule(
-        Level.FULL, workspace_arg="input.workspaceSlug", large_payload=True
+        Level.WRITE, workspace_arg="input.workspaceSlug", large_payload=True
     ),
     "uploadPipeline": FieldRule(
-        Level.FULL, workspace_arg="input.workspaceSlug", large_payload=True
+        Level.WRITE, workspace_arg="input.workspaceSlug", large_payload=True
     ),
-    "updatePipeline": FieldRule(Level.FULL, ownership=("pipeline", "input.id")),
-    "updatePipelineVersion": FieldRule(Level.FULL, ownership=("pipeline_version", "input.id")),
-    "deleteDataset": FieldRule(Level.FULL, ownership=("dataset", "input.id")),
-    "deleteDatasetVersion": FieldRule(Level.FULL, ownership=("dataset_version", "input.versionId")),
-    "deleteBucketObject": FieldRule(Level.FULL, workspace_arg="input.workspaceSlug"),
-    "deleteWebapp": FieldRule(Level.FULL, ownership=("webapp", "input.id")),
-    "deletePipeline": FieldRule(Level.FULL, ownership=("pipeline", "input.id")),
-    "deletePipelineVersion": FieldRule(Level.FULL, ownership=("pipeline_version", "input.id")),
+    "updatePipeline": FieldRule(Level.WRITE, ownership=("pipeline", "input.id")),
+    "updatePipelineVersion": FieldRule(Level.WRITE, ownership=("pipeline_version", "input.id")),
+    "deleteDataset": FieldRule(Level.WRITE, ownership=("dataset", "input.id")),
+    "deleteDatasetVersion": FieldRule(
+        Level.WRITE, ownership=("dataset_version", "input.versionId")
+    ),
+    "deleteBucketObject": FieldRule(Level.WRITE, workspace_arg="input.workspaceSlug"),
+    "deleteWebapp": FieldRule(Level.WRITE, ownership=("webapp", "input.id")),
+    "deletePipeline": FieldRule(Level.WRITE, ownership=("pipeline", "input.id")),
+    "deletePipelineVersion": FieldRule(Level.WRITE, ownership=("pipeline_version", "input.id")),
 }
 
 
@@ -618,42 +612,12 @@ def _check_dataset_link(
     ]
 
 
-def _check_update_workspace(
-    field: SelectedField, _session_workspace: str
-) -> tuple[Level, list[OwnershipCheck]]:
-    raw_input = field.arguments.get("input")
-    if isinstance(raw_input, dict) and (set(raw_input) - {"slug", "name", "description"}):
-        return Level.FULL, []
-    return Level.BUILDER, []
-
-
-def _check_update_dataset(
-    field: SelectedField, _session_workspace: str
-) -> tuple[Level, list[OwnershipCheck]]:
-    raw_input = field.arguments.get("input")
-    if isinstance(raw_input, dict) and any(
-        raw_input.get(key) is not None
-        for key in ("visibility", "publicSlug", "sharedWithOrganization")
-    ):
-        return Level.FULL, []
-    return Level.BUILDER, []
-
-
-def _check_object_upload(
-    field: SelectedField, _session_workspace: str
-) -> tuple[Level, list[OwnershipCheck]]:
-    key = _require_string_arg(field, "input.objectKey").lstrip("/")
-    if key == "public" or key.startswith("public/"):
-        return Level.FULL, []
-    return Level.BUILDER, []
-
-
 def _check_webapp_write(
     field: SelectedField, _session_workspace: str
 ) -> tuple[Level, list[OwnershipCheck]]:
     raw_input = field.arguments.get("input")
     if not isinstance(raw_input, dict):
-        return Level.BUILDER, []
+        return Level.WRITE, []
     # Guard against accidentally bundling a live CLI session token into a published webapp.
     files = raw_input.get("files") or (raw_input.get("source") or {}).get("static") or []
     if isinstance(files, list):
@@ -664,19 +628,11 @@ def _check_webapp_write(
                     "Refused to publish webapp: a file appears to contain a CLI session token "
                     "('hcs_'). Remove the token before publishing."
                 )
-    scopes = raw_input.get("allowedOperations") or []
-    if raw_input.get("isPublic") or (
-        isinstance(scopes, list) and _WEBAPP_WRITE_SCOPES.intersection(scopes)
-    ):
-        return Level.FULL, []
-    return Level.BUILDER, []
+    return Level.WRITE, []
 
 
 _FIELD_CHECKS: dict[str, Callable[[SelectedField, str], tuple[Level, list[OwnershipCheck]]]] = {
     "datasetLinkBySlug": _check_dataset_link,
-    "updateWorkspace": _check_update_workspace,
-    "updateDataset": _check_update_dataset,
-    "prepareObjectUpload": _check_object_upload,
     "createWebapp": _check_webapp_write,
     "updateWebapp": _check_webapp_write,
 }

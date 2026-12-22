@@ -33,8 +33,8 @@ class WorkspaceSummary(BaseModel):
     name: str = Field(description="Display name of the workspace.")
     token_rejected: bool = Field(description="OpenHEXA rejected the stored token on its last use.")
     level: str = Field(
-        description="Permission preset configured on the account page: 'read_only', 'builder' "
-        "or 'full'. Direct MCP tools are always read-only; this governs CLI write sessions."
+        description="Permission level configured on the account page: 'read_only' or 'write'. "
+        "Direct MCP tools are always read-only; this governs CLI write sessions."
     )
 
 

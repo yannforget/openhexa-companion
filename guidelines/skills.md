@@ -1,23 +1,22 @@
 # Skill guidelines
 
-These rules apply to the skills in `skills/`. The `hexa` CLI and the MCP server
-document each command and tool on their own, through help text, tool descriptions and
-error messages; the user documentation explains how to install and use them. The skills
-fill the remaining gap: they teach an agent how to do real work with OpenHEXA across
-several commands or tools, such as how the data model fits together, which version to
-use and cite, and when to ask before writing. `openhexa-cli` is for coding agents with a
-shell, `openhexa-mcp` for chat clients with the MCP server.
+These guidelines apply to the `openhexa-companion` skill in `skills/openhexa-companion/`.
+The `hexa` CLI and the MCP server document individual commands and tools through help
+text, tool descriptions, and error messages; user documentation covers installation and
+setup. The skill fills the remaining gap: it gives an agent the OpenHEXA mental model,
+non-obvious traps, and cross-tool workflows across both MCP and `hexa`.
 
-- The description says what the skill is for and in which environment, so the right
-  one loads.
-- Only write what the tools can't say; don't repeat help text, tool descriptions or
-  errors.
-- Keep a line only if it prevents a real mistake or a wasted step.
-- When a tool causes the mistake, fix the tool rather than adding text.
+- Write in a natural, technical style that explains *why* so models can make judgment
+  calls rather than blindly following a list of rules. Less is more: frontier models
+  fill in routine gaps themselves.
+- Only write what the tools cannot say; do not repeat help text, tool descriptions, or
+  error messages.
+- Keep a line only if it prevents a real mistake or a wasted step. When a tool causes
+  the mistake, fix the tool instead of adding text.
 - Name commands and tools exactly as they are.
-- Give decision rules and facts, with the reason when it isn't obvious, not emphatic
-  commands.
-- Keep `SKILL.md` short, and say when to read each reference.
-- Write for every supported client: no client-specific features, secrets, instance URLs
+- Keep `SKILL.md` short and put specialized guides (pipelines, webapps) in `references/`,
+  saying clearly when to read each reference.
+- Write the `description` so the skill loads whenever a task involves OpenHEXA (through
+  MCP tools, `hexa`, or `openhexa.sdk`).
+- Keep the skill client-agnostic: no client-specific features, secrets, instance URLs,
   or workspace names.
-- Sections shared by both skills are marked as such; change them in both.

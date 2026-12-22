@@ -43,8 +43,8 @@ running the `hexa` CLI against a temporary session from openhexa_create_cli_sess
 (and openhexa_request_cli_write_session when a task needs to write, publish datasets or \
 webapps, or run/deploy pipelines). Ask the user before requesting a write session.
 
-Skills (version {version}) for `openhexa-cli` and `openhexa-mcp`: {url}. If the matching \
-skill is not installed, tell the user once.\
+Skill (version {version}) for `openhexa-companion`: {url}. If the skill is not \
+installed, tell the user once.\
 """
 
 

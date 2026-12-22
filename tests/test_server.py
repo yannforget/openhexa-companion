@@ -448,7 +448,7 @@ async def submit_connect(
     connect_url: str,
     workspaces: list[tuple[str, str]],
     *,
-    preset: str = "builder",
+    preset: str = "write",
 ) -> httpx2.Response:
     """Fetch pending connect info and submit `(slug, token)` rows to `/api/connect`."""
     request_id = parse_qs(urlsplit(connect_url).query)["request"][0]
@@ -487,7 +487,7 @@ async def connect(
     http: httpx2.AsyncClient,
     workspaces: list[tuple[str, str]],
     *,
-    preset: str = "builder",
+    preset: str = "write",
 ) -> tuple[Registration, dict[str, Any]]:
     """Run the whole authorization flow and return the client and its tokens."""
     client = await register(http)
@@ -778,7 +778,8 @@ async def test_account_api_exposes_config_and_redirects_root():
     body = account.json()
     assert body["config"]["mcp_url"] == f"{PUBLIC_URL}/mcp"
     assert body["session"] is None
-    assert [p["id"] for p in body["presets"]] == ["read_only", "builder", "full"]
+    assert [p["id"] for p in body["presets"]] == ["read_only", "write"]
+    assert body["default_preset"] == "read_only"
 
 
 @pytest.mark.anyio
@@ -794,25 +795,14 @@ async def test_cli_session_tools_and_account_revocation():
                 "openhexa_request_cli_write_session",
                 {
                     "workspace": "cases",
-                    "level": "builder",
                     "reason": "Publish dataset",
-                },
-            )
-            blocked_sess = await mcp.call_tool(
-                "openhexa_request_cli_write_session",
-                {
-                    "workspace": "cases",
-                    "level": "full",
-                    "reason": "Delete dataset",
                 },
             )
 
         assert not read_sess.is_error, text(read_sess)
         assert read_sess.structured_content["level"] == "read_only"
         assert not write_sess.is_error, text(write_sess)
-        assert write_sess.structured_content["level"] == "builder"
-        assert blocked_sess.is_error
-        assert "full" in text(blocked_sess)
+        assert write_sess.structured_content["level"] == "write"
 
         cli_token = read_sess.structured_content["token"]
         cli_session_id = read_sess.structured_content["session_id"]
@@ -873,7 +863,7 @@ async def test_account_api_manages_presets_and_isolation():
         state = signed_in.json()
         assert state["session"] == {"user_email": "alice@example.org"}
         newest, oldest = [g["id"] for g in state["grants"]]
-        assert state["grants"][0]["workspaces"] == {"cases": "builder"}
+        assert state["grants"][0]["workspaces"] == {"cases": "write"}
 
         # Give the oldest client `stock` (read_only) instead of `cases`.
         updated = await http.put(
@@ -1092,20 +1082,15 @@ async def test_cli_auth_endpoints_saved_workspace_reuse_and_revocation():
         listed = await service.http.get("/api/cli/workspaces", headers=bearer)
         assert listed.status_code == 200
         assert listed.json()["workspaces"] == [
-            {"slug": "cases", "name": "Cases", "level": "builder", "token_rejected": False}
+            {"slug": "cases", "name": "Cases", "level": "write", "token_rejected": False}
         ]
-        assert (
-            await service.http.post(
-                "/api/cli/sessions", headers=bearer, json={"workspace": "cases", "level": "full"}
-            )
-        ).status_code == 403
 
         session = (
             await service.http.post(
                 "/api/cli/sessions", headers=bearer, json={"workspace": "cases"}
             )
         ).json()
-        assert session["level"] == "builder"
+        assert session["level"] == "write"
         assert session["token"].startswith("hcs_")
 
         gql_body = {
@@ -1184,10 +1169,18 @@ async def test_cli_auth_endpoints_saved_workspace_reuse_and_revocation():
             headers={"Authorization": f"Bearer {tokens2['access_token']}"},
         )
         assert listed2.json()["workspaces"][0]["level"] == "read_only"
+        # A read_only grant cannot mint a write CLI session.
+        assert (
+            await service.http.post(
+                "/api/cli/sessions",
+                headers={"Authorization": f"Bearer {tokens2['access_token']}"},
+                json={"workspace": "cases", "level": "write"},
+            )
+        ).status_code == 403
 
         # Disconnecting the first grant revokes its OAuth access token immediately.
         grants = (await service.http.get("/api/account")).json()["grants"]
-        first = next(g["id"] for g in grants if g["workspaces"]["cases"] == "builder")
+        first = next(g["id"] for g in grants if g["workspaces"]["cases"] == "write")
         assert (
             await service.http.delete(
                 f"/api/account/grants/{first}", headers={"Origin": PUBLIC_URL}
