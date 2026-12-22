@@ -1,0 +1,59 @@
+# Publishes openhexa-companion to PyPI via Trusted Publishing (OIDC) when a release is published.
+# Requires a `pypi` GitHub Environment registered as a Trusted Publisher on PyPI.
+name: Publish to PyPI
+
+on:
+  release:
+    types: [published]
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+
+      - name: Verify release tag matches pyproject.toml version
+        env:
+          TAG_NAME: ${{ github.event.release.tag_name }}
+        run: |
+          TAG_VERSION="${TAG_NAME#v}"
+          PKG_VERSION="$(uv version --short)"
+          if [ "$TAG_VERSION" != "$PKG_VERSION" ]; then
+            echo "Release tag ($TAG_VERSION) does not match pyproject.toml ($PKG_VERSION)" >&2
+            exit 1
+          fi
+
+      - name: Run checks
+        run: |
+          uv run pytest -q
+          uv run ruff format --check .
+          uv run ruff check .
+          uv run pyrefly check
+
+      - name: Build distributions
+        run: uv build
+
+      - name: Upload distributions
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment:
+      name: pypi
+      url: https://pypi.org/p/openhexa-companion
+    permissions:
+      id-token: write
+    steps:
+      - name: Download distributions
+        uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
