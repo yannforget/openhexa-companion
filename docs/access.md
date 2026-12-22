@@ -37,8 +37,9 @@ Visit your Companion server's account page (for example
 `https://openhexa-companion.fly.dev/account`) to:
 
 - add or remove workspaces and replace rejected tokens;
-- raise or lower a workspace's permission level (changes take effect on the next
-  request, including for active CLI sessions);
+- choose which workspaces each connected client can access, and raise or lower its
+  permission level (changes take effect on the next request, including for active CLI
+  sessions);
 - revoke a signed-in device, disconnect an AI client, or revoke active CLI sessions
   immediately.
 

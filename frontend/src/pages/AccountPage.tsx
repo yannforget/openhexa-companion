@@ -86,7 +86,28 @@ export function AccountPage() {
         )
       ) : (
         <>
-          <SetupCard mcpUrl={account.config.mcp_url} skillUrl={account.config.skill_url} />
+          <SetupCard
+            mcpUrl={account.config.mcp_url}
+            skillUrl={account.config.skill_url}
+            collapsed={account.grants.length > 0}
+          />
+
+          <WorkspacesCard
+            signedIn={account.session !== null}
+            openhexaUrl={account.config.openhexa_url}
+            workspaces={account.workspaces}
+            busy={busy}
+            onAddWorkspace={async (slug, token) => {
+              setError(null);
+              setBusy(true);
+              try {
+                setAccount(await addWorkspace(slug, token));
+              } finally {
+                setBusy(false);
+              }
+            }}
+            onForgetWorkspace={(slug) => runAction(() => forgetWorkspace(slug))}
+          />
 
           {account.session && (
             <>
@@ -108,23 +129,6 @@ export function AccountPage() {
               />
             </>
           )}
-
-          <WorkspacesCard
-            signedIn={account.session !== null}
-            openhexaUrl={account.config.openhexa_url}
-            workspaces={account.workspaces}
-            busy={busy}
-            onAddWorkspace={async (slug, token) => {
-              setError(null);
-              setBusy(true);
-              try {
-                setAccount(await addWorkspace(slug, token));
-              } finally {
-                setBusy(false);
-              }
-            }}
-            onForgetWorkspace={(slug) => runAction(() => forgetWorkspace(slug))}
-          />
         </>
       )}
     </Layout>

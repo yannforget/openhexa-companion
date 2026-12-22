@@ -1,23 +1,47 @@
+import { useState } from "react";
 import { CopyButton } from "@/components/CopyButton";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { DEFAULT_STORAGE_HOST } from "@/lib/utils";
 
 interface SetupCardProps {
   mcpUrl: string;
   skillUrl: string;
+  /** Whether the steps are hidden until asked for. */
+  collapsed: boolean;
 }
 
-export function SetupCard({ mcpUrl, skillUrl }: SetupCardProps) {
+export function SetupCard({ mcpUrl, skillUrl, collapsed }: SetupCardProps) {
+  const [toggled, setToggled] = useState(false);
+  const open = collapsed === toggled;
+
   return (
     <Card>
-      <CardHeader>
-        <CardTitle>Connect an AI client</CardTitle>
-        <CardDescription>
-          Your OpenHEXA workspace tokens are stored encrypted on this server and are never shared with
-          the clients you connect.
-        </CardDescription>
+      <CardHeader className={open ? undefined : "pb-6"}>
+        <div className="flex items-center justify-between gap-4">
+          <CardTitle>Connect an AI client</CardTitle>
+          {collapsed && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="shrink-0"
+              aria-expanded={open}
+              aria-controls="setup-steps"
+              onClick={() => setToggled(!toggled)}
+            >
+              {open ? "Hide steps" : "Show steps"}
+            </Button>
+          )}
+        </div>
+        {open && (
+          <CardDescription>
+            Your OpenHEXA workspace tokens are stored encrypted on this server and are never shared with
+            the clients you connect.
+          </CardDescription>
+        )}
       </CardHeader>
-      <CardContent className="space-y-4 text-sm">
+      <CardContent id="setup-steps" hidden={!open} className="space-y-4 text-sm">
         <ol className="list-decimal space-y-3 pl-5">
           <li>
             Add a remote MCP server, often called a connector, to your AI client with this URL:

@@ -65,7 +65,7 @@ export function ConnectPage() {
           name: ws.name,
           token_rejected: ws.token_rejected,
           token: "",
-          selected: !ws.token_rejected,
+          selected: false,
           preset: loaded.default_preset,
         }));
         setSaved(savedList);
@@ -142,6 +142,16 @@ export function ConnectPage() {
     addButtonRef.current?.focus();
   }
 
+  // Workspaces with a rejected token need a new one first, so "Select all" leaves them out.
+  const usable = saved.filter((ws) => !ws.token_rejected);
+  const allSelected = usable.every((ws) => ws.selected);
+
+  function toggleAll() {
+    setSaved((prev) =>
+      prev.map((ws) => (ws.token_rejected ? ws : { ...ws, selected: !allSelected })),
+    );
+  }
+
   const hasSelection = saved.some((ws) => ws.selected) || rows.length > 0;
 
   return (
@@ -185,6 +195,17 @@ export function ConnectPage() {
               <form onSubmit={handleConnect} className="space-y-4">
                 {saved.length > 0 && (
                   <div className="space-y-2">
+                    {usable.length > 1 && (
+                      <Button
+                        type="button"
+                        variant="link"
+                        size="sm"
+                        className="px-0"
+                        onClick={toggleAll}
+                      >
+                        {allSelected ? "Deselect all" : "Select all"}
+                      </Button>
+                    )}
                     {saved.map((ws) => (
                       <div
                         key={ws.slug}
@@ -342,7 +363,12 @@ export function ConnectPage() {
 
                 {formError && <FormError>{formError}</FormError>}
 
-                <div className="flex justify-end gap-2 pt-2">
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
+                  {!hasSelection && (
+                    <p className="mr-auto w-full text-xs text-muted-foreground sm:w-auto">
+                      Select at least one workspace to connect.
+                    </p>
+                  )}
                   <Button
                     type="button"
                     variant="outline"
