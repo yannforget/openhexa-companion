@@ -7,6 +7,7 @@ import httpx2
 import pytest
 
 from openhexa.companion import Client, InvalidInputError, NotFoundError, PermissionDeniedError
+from openhexa.companion.database import EXECUTE_QUERY, SAVED_QUERIES_LIST_QUERY
 
 
 def _client(data: dict[str, Any]) -> Client:
@@ -16,6 +17,14 @@ def _client(data: dict[str, Any]) -> Client:
 
 def _executed(**result: Any) -> dict[str, Any]:
     return {"workspace": {"database": {"executeSQL": result}}}
+
+
+def test_queries_use_argument_names_of_openhexa():
+    # The fake OpenHEXA accepts any argument, so check the names it really expects.
+    assert "executeSQL(query: $sql, maxRows: $maxRows)" in EXECUTE_QUERY
+    assert (
+        "savedQueries(query: $search, page: $page, perPage: $perPage)" in SAVED_QUERIES_LIST_QUERY
+    )
 
 
 def test_query_returns_rows_in_column_order():

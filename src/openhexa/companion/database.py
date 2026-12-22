@@ -49,7 +49,7 @@ EXECUTE_QUERY = """
 query ExecuteSQL($workspace: String!, $sql: String!, $maxRows: Int!) {
   workspace(slug: $workspace) {
     database {
-      executeSQL(sql: $sql, maxRows: $maxRows) {
+      executeSQL(query: $sql, maxRows: $maxRows) {
         success
         errors
         errorMessage
@@ -91,7 +91,7 @@ SAVED_QUERY_FIELDS = f"""
 SAVED_QUERIES_LIST_QUERY = f"""
 query SavedQueries($workspace: String!, $search: String, $page: Int!, $perPage: Int!) {{
   workspace(slug: $workspace) {{
-    savedQueries(search: $search, page: $page, perPage: $perPage) {{
+    savedQueries(query: $search, page: $page, perPage: $perPage) {{
       totalPages
       items {{ {SAVED_QUERY_SUMMARY_FIELDS} }}
     }}
