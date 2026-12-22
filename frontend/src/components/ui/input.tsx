@@ -16,7 +16,7 @@ export function Input({ className, ...props }: InputHTMLAttributes<HTMLInputElem
 export function Label({ className, ...props }: LabelHTMLAttributes<HTMLLabelElement>) {
   return (
     <label
-      className={cn("text-sm font-medium leading-none peer-disabled:cursor-not-allowed", className)}
+      className={cn("block text-sm font-medium peer-disabled:cursor-not-allowed", className)}
       {...props}
     />
   );

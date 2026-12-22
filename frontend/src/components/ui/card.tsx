@@ -11,7 +11,7 @@ export function Card({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
 }
 
 export function CardHeader({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn("flex flex-col gap-1.5 p-6 pb-4", className)} {...props} />;
+  return <div className={cn("flex flex-col gap-1 p-6 pb-4", className)} {...props} />;
 }
 
 /** Can receive focus from code, when an action removes the control that had it. */

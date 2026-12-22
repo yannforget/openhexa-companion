@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { PresetLegend } from "@/components/PresetLegend";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -10,6 +11,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { List, ListItem } from "@/components/ui/list";
 import type { ClientGrant, PresetId, PresetInfo, StoredWorkspace } from "@/lib/api";
 import { formatDate } from "@/lib/utils";
 
@@ -115,7 +117,7 @@ export function ClientsCard({
             Add a workspace above to give your connected clients access to it.
           </p>
         ) : (
-          <div className="space-y-4">
+          <div>
             <PresetLegend presets={presets} />
             {grants.map((grant) => {
               const older = isOlder(grant);
@@ -125,11 +127,11 @@ export function ClientsCard({
               const listed = workspaces.filter(isListed);
               const others = workspaces.filter((ws) => !isListed(ws));
               return (
-                <div key={grant.id} className="rounded-md border border-border p-4 space-y-3">
+                <div key={grant.id} className="space-y-3 border-b border-border py-6 last:border-b-0 last:pb-0">
                   <div className="flex items-start justify-between gap-4">
-                    <div>
+                    <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                        <h3 className="font-medium">{grant.name}</h3>
+                        <h3 className="text-sm font-semibold">{grant.name}</h3>
                         {older && <Badge variant="secondary">Older</Badge>}
                       </div>
                       <p className="text-xs text-muted-foreground">
@@ -161,17 +163,17 @@ export function ClientsCard({
                       This client doesn't have access to any workspace.
                     </p>
                   ) : (
-                    <div className="divide-y divide-border rounded-md border border-border">
+                    <List>
                       {listed.map((ws) => {
                         const current = grant.workspaces[ws.slug] ?? NO_ACCESS;
                         return (
-                          <div
+                          <ListItem
                             key={ws.slug}
-                            className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:gap-3"
+                            className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3"
                           >
-                            <div className="min-w-0 flex-1">
-                              <span className="text-sm font-medium">{ws.name}</span>{" "}
-                              <code className="block text-xs wrap-anywhere text-muted-foreground sm:inline">{ws.slug}</code>
+                            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+                              <span className="font-medium">{ws.name}</span>
+                              <code className="text-xs wrap-anywhere text-muted-foreground">{ws.slug}</code>
                             </div>
                             <div className="flex shrink-0 items-center gap-2 sm:flex-row-reverse">
                               <div className="w-44">
@@ -201,10 +203,10 @@ export function ClientsCard({
                                 {savedSelect === selectId(grant, ws) && "Saved"}
                               </span>
                             </div>
-                          </div>
+                          </ListItem>
                         );
                       })}
-                    </div>
+                    </List>
                   )}
 
                   {others.length > 0 && (
@@ -268,19 +270,6 @@ export function ClientsCard({
         }}
       />
     </Card>
-  );
-}
-
-function PresetLegend({ presets }: { presets: PresetInfo[] }) {
-  return (
-    <dl className="grid gap-2 rounded-md bg-muted/70 p-3 text-xs sm:grid-cols-2">
-      {presets.map((preset) => (
-        <div key={preset.id}>
-          <dt className="font-semibold text-foreground">{preset.label}</dt>
-          <dd className="mt-0.5 text-muted-foreground">{preset.description}</dd>
-        </div>
-      ))}
-    </dl>
   );
 }
 

@@ -18,6 +18,8 @@ const buttonVariants = cva(
         default: "h-9 px-4 py-2",
         sm: "h-8 rounded-md px-3 text-xs",
         icon: "h-8 w-8",
+        /** Without padding, to line up with the text around it. */
+        inline: "text-xs",
       },
     },
     defaultVariants: {

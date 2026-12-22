@@ -4,6 +4,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/dialog";
+import { List, ListItem } from "@/components/ui/list";
 import type { StoredWorkspace } from "@/lib/api";
 
 interface WorkspacesCardProps {
@@ -43,12 +44,9 @@ export function WorkspacesCard({
                 You haven't added any workspaces yet.
               </p>
             ) : (
-              <ul className="divide-y divide-border rounded-md border border-border">
+              <List>
                 {workspaces.map((ws) => (
-                  <li
-                    key={ws.slug}
-                    className="flex items-center justify-between gap-3 px-3 py-3 text-sm"
-                  >
+                  <ListItem key={ws.slug} className="flex items-center justify-between gap-3">
                     <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                       <span className="font-medium">{ws.name}</span>
                       <code className="text-xs wrap-anywhere text-muted-foreground">{ws.slug}</code>
@@ -67,9 +65,9 @@ export function WorkspacesCard({
                     >
                       Remove
                     </Button>
-                  </li>
+                  </ListItem>
                 ))}
-              </ul>
+              </List>
             )}
           </CardContent>
         </Card>

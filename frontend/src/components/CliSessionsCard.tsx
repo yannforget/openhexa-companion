@@ -3,6 +3,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/dialog";
+import { List, ListItem } from "@/components/ui/list";
 import type { ActiveCliSession, PresetId } from "@/lib/api";
 import { formatExpiry } from "@/lib/utils";
 
@@ -31,7 +32,7 @@ export function CliSessionsCard({
     <Card>
       <CardHeader>
         <div className="flex items-start justify-between gap-4">
-          <div className="space-y-1.5">
+          <div className="space-y-1">
             <CardTitle ref={titleRef}>Active CLI sessions</CardTitle>
             <CardDescription>
               Temporary sessions used by clients to run <code className="text-xs">hexa</code> commands,
@@ -56,23 +57,20 @@ export function CliSessionsCard({
         {sessions.length === 0 ? (
           <p className="text-sm text-muted-foreground">There are no active CLI sessions.</p>
         ) : (
-          <ul className="divide-y divide-border rounded-md border border-border">
+          <List>
             {sessions.map((item) => (
-              <li
-                key={item.id}
-                className="flex items-center justify-between gap-3 px-3 py-3 text-sm"
-              >
+              <ListItem key={item.id} className="flex items-center justify-between gap-3">
                 <div className="min-w-0 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     <span className="font-medium">{item.workspace}</span>
                     <span className="text-xs text-muted-foreground">via {item.client_name}</span>
                   </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     <Badge variant={item.level === "read_only" ? "secondary" : "default"}>
                       {LEVEL_LABELS[item.level] ?? item.level}
                     </Badge>
                     <span className="text-xs text-muted-foreground">
-                      · expires {formatExpiry(item.expires_at)}
+                      expires {formatExpiry(item.expires_at)}
                     </span>
                   </div>
                 </div>
@@ -88,9 +86,9 @@ export function CliSessionsCard({
                 >
                   Revoke
                 </Button>
-              </li>
+              </ListItem>
             ))}
-          </ul>
+          </List>
         )}
       </CardContent>
 

@@ -110,12 +110,12 @@ export function ApprovePage() {
             <p className="text-sm text-muted-foreground">
               <strong className="text-foreground">{data.client_name}</strong> is asking to read
               the secret values of the connection{" "}
-              <code className="rounded bg-muted px-1.5 py-0.5 text-xs text-foreground">
+              <code className="text-xs font-semibold text-foreground">
                 {data.connection}
               </code>{" "}
               in the
               workspace{" "}
-              <code className="rounded bg-muted px-1.5 py-0.5 text-xs text-foreground">
+              <code className="text-xs font-semibold text-foreground">
                 {data.workspace}
               </code>
               , such as passwords. Only approve this if you were expecting the request.

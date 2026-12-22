@@ -42,7 +42,7 @@ export function WorkspaceTokenForm({
     <form onSubmit={handleSubmit} className="space-y-4">
       {error && <FormError>{error}</FormError>}
       <div className="grid gap-4 sm:grid-cols-2">
-        <div className="space-y-1.5">
+        <div className="space-y-1">
           <Label htmlFor="ws-slug">Workspace slug or address</Label>
           <Input
             id="ws-slug"
@@ -53,7 +53,7 @@ export function WorkspaceTokenForm({
             onChange={(e) => setSlug(e.target.value)}
           />
         </div>
-        <div className="space-y-1.5">
+        <div className="space-y-1">
           <Label htmlFor="ws-token">Workspace token</Label>
           <Input
             id="ws-token"

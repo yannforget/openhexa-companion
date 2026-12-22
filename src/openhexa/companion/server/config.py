@@ -11,6 +11,7 @@ from typing import Self
 from urllib.parse import urlsplit
 
 SKILL_URL = "https://github.com/yannforget/openhexa-companion/releases/latest"
+SKILL_DOWNLOAD_URL = f"{SKILL_URL}/download/openhexa-companion.zip"
 MIN_SECRET_KEY_LENGTH = 32
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 

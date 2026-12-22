@@ -2,11 +2,13 @@ import { Plus, Trash2 } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Layout } from "@/components/Layout";
+import { PresetLegend } from "@/components/PresetLegend";
 import { AccessTokensLink } from "@/components/WorkspaceTokenForm";
 import { Alert, Badge, FormError } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
+import { List, ListItem } from "@/components/ui/list";
 import {
   Select,
   SelectContent,
@@ -199,79 +201,77 @@ export function ConnectPage() {
                       <Button
                         type="button"
                         variant="link"
-                        size="sm"
-                        className="px-0"
+                        size="inline"
                         onClick={toggleAll}
                       >
                         {allSelected ? "Deselect all" : "Select all"}
                       </Button>
                     )}
-                    {saved.map((ws) => (
-                      <div
-                        key={ws.slug}
-                        className="space-y-3 rounded-md border border-border p-3"
-                      >
-                        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                          <label className="flex min-w-0 cursor-pointer items-center gap-3">
-                            <input
-                              type="checkbox"
-                              checked={ws.selected}
-                              onChange={(e) => updateSaved(ws.slug, { selected: e.target.checked })}
-                              className="h-4 w-4 shrink-0 accent-primary"
-                            />
-                            <div className="min-w-0">
-                              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                                <span className="text-sm font-medium text-foreground">{ws.name}</span>
-                                {ws.token_rejected && (
-                                  <Badge variant="destructive">Token rejected</Badge>
-                                )}
+                    <List>
+                      {saved.map((ws) => (
+                        <ListItem key={ws.slug} className="space-y-3">
+                          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                            <label className="flex min-w-0 cursor-pointer items-center gap-3">
+                              <input
+                                type="checkbox"
+                                checked={ws.selected}
+                                onChange={(e) => updateSaved(ws.slug, { selected: e.target.checked })}
+                                className="h-4 w-4 shrink-0 accent-primary"
+                              />
+                              <div className="min-w-0 space-y-1">
+                                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                                  <span className="font-medium">{ws.name}</span>
+                                  {ws.token_rejected && (
+                                    <Badge variant="destructive">Token rejected</Badge>
+                                  )}
+                                </div>
+                                <code className="block text-xs wrap-anywhere text-muted-foreground">{ws.slug}</code>
                               </div>
-                              <code className="text-xs wrap-anywhere text-muted-foreground">{ws.slug}</code>
+                            </label>
+                            <div className="shrink-0 sm:w-40">
+                              <Select
+                                value={ws.preset}
+                                disabled={!ws.selected}
+                                onValueChange={(value) =>
+                                  updateSaved(ws.slug, { preset: value as PresetId })
+                                }
+                              >
+                                <SelectTrigger aria-label={`Permission for ${ws.name}`}>
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  {data.presets.map((preset) => (
+                                    <SelectItem key={preset.id} value={preset.id}>
+                                      {preset.label}
+                                    </SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
                             </div>
-                          </label>
-                          <div className="shrink-0 sm:w-40">
-                            <Select
-                              value={ws.preset}
-                              disabled={!ws.selected}
-                              onValueChange={(value) =>
-                                updateSaved(ws.slug, { preset: value as PresetId })
-                              }
-                            >
-                              <SelectTrigger aria-label={`Permission for ${ws.name}`}>
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent>
-                                {data.presets.map((preset) => (
-                                  <SelectItem key={preset.id} value={preset.id}>
-                                    {preset.label}
-                                  </SelectItem>
-                                ))}
-                              </SelectContent>
-                            </Select>
                           </div>
-                        </div>
-                        {ws.token_rejected && ws.selected && (
-                          <div className="space-y-1">
-                            <Label htmlFor={`new-token-${ws.slug}`}>New token</Label>
-                            <Input
-                              id={`new-token-${ws.slug}`}
-                              type="password"
-                              placeholder="Paste token"
-                              autoComplete="off"
-                              required
-                              value={ws.token}
-                              onChange={(e) => updateSaved(ws.slug, { token: e.target.value })}
-                            />
-                          </div>
-                        )}
-                        {ws.token_rejected && !ws.selected && (
-                          <p className="text-xs text-muted-foreground">
-                            OpenHEXA no longer accepts this token. Select the workspace to enter a
-                            new one.
-                          </p>
-                        )}
-                      </div>
-                    ))}
+                          {ws.token_rejected && ws.selected && (
+                            <div className="space-y-1">
+                              <Label htmlFor={`new-token-${ws.slug}`}>New token</Label>
+                              <Input
+                                id={`new-token-${ws.slug}`}
+                                type="password"
+                                placeholder="Paste token"
+                                autoComplete="off"
+                                required
+                                value={ws.token}
+                                onChange={(e) => updateSaved(ws.slug, { token: e.target.value })}
+                              />
+                            </div>
+                          )}
+                          {ws.token_rejected && !ws.selected && (
+                            <p className="text-xs text-muted-foreground">
+                              OpenHEXA no longer accepts this token. Select the workspace to enter a
+                              new one.
+                            </p>
+                          )}
+                        </ListItem>
+                      ))}
+                    </List>
                   </div>
                 )}
 
@@ -280,7 +280,7 @@ export function ConnectPage() {
                     {rows.map((row, index) => (
                       <div
                         key={index}
-                        className="grid gap-3 rounded-md border border-border p-3 sm:grid-cols-[1fr_1fr_10rem_auto] sm:items-end"
+                        className="grid gap-3 rounded-md border border-border px-4 py-3 sm:grid-cols-[1fr_1fr_10rem_auto] sm:items-end"
                       >
                         <div className="space-y-1">
                           <Label htmlFor={`slug-${index}`}>Workspace slug or address</Label>
@@ -347,23 +347,22 @@ export function ConnectPage() {
                   </div>
                 )}
 
-                <Button type="button" variant="link" size="sm" className="px-0" ref={addButtonRef} onClick={addRow}>
+                <Button
+                  type="button"
+                  variant="link"
+                  size="inline"
+                  ref={addButtonRef}
+                  onClick={addRow}
+                >
                   <Plus className="h-4 w-4" />
                   Add another workspace
                 </Button>
 
-                <dl className="grid gap-2 rounded-md bg-muted/70 p-3 text-xs sm:grid-cols-2">
-                  {data.presets.map((preset) => (
-                    <div key={preset.id}>
-                      <dt className="font-semibold text-foreground">{preset.label}</dt>
-                      <dd className="mt-0.5 text-muted-foreground">{preset.description}</dd>
-                    </div>
-                  ))}
-                </dl>
+                <PresetLegend presets={data.presets} />
 
                 {formError && <FormError>{formError}</FormError>}
 
-                <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
+                <div className="flex flex-wrap items-center justify-end gap-2">
                   {!hasSelection && (
                     <p className="mr-auto w-full text-xs text-muted-foreground sm:w-auto">
                       Select at least one workspace to connect.
@@ -385,22 +384,24 @@ export function ConnectPage() {
             </CardContent>
           </Card>
 
-          <p className="text-xs text-muted-foreground">
-            Your workspace tokens are stored encrypted on this server and are never shared with the client.
-          </p>
-
-          {!isLocalClient(data.redirect_host) && (
-            <p className="text-xs text-muted-foreground">
-              If this client runs code in a cloud sandbox, allow the sandbox to connect to{" "}
-              <code className="text-foreground">{window.location.hostname}</code> and{" "}
-              <code className="text-foreground">{DEFAULT_STORAGE_HOST}</code>. These hosts are also
-              listed on your{" "}
-              <a href="/account" target="_blank" className="text-primary underline underline-offset-4">
-                account page
-              </a>
-              .
+          <div className="space-y-2 text-xs text-muted-foreground">
+            <p>
+              Your workspace tokens are stored encrypted on this server and are never shared with the client.
             </p>
-          )}
+
+            {!isLocalClient(data.redirect_host) && (
+              <p>
+                If this client runs code in a cloud sandbox, allow the sandbox to connect to{" "}
+                <code className="text-foreground">{window.location.hostname}</code> and{" "}
+                <code className="text-foreground">{DEFAULT_STORAGE_HOST}</code>. These hosts are also
+                listed on your{" "}
+                <a href="/account" target="_blank" className="text-primary underline underline-offset-4">
+                  account page
+                </a>
+                .
+              </p>
+            )}
+          </div>
         </>
       )}
     </Layout>

@@ -77,9 +77,9 @@ approved CLI write session.
    server (`openhexa-companion.fly.dev`) and your OpenHEXA storage host
    (`storage.googleapis.com` for hosted OpenHEXA). See
    [Network access for cloud sandboxes](docs/mcp.md#network-access-for-cloud-sandboxes).
-4. Download `openhexa-companion.zip` from the
-   [latest release](https://github.com/yannforget/openhexa-companion/releases/latest) and
-   upload it as a skill in your client. The skill teaches the client how OpenHEXA
+4. Download
+   [`openhexa-companion.zip`](https://github.com/yannforget/openhexa-companion/releases/latest/download/openhexa-companion.zip)
+   and upload it as a skill in your client. The skill teaches the client how OpenHEXA
    workspaces work and how to investigate data and runs.
 
 See [MCP](docs/mcp.md) for chat client details, [Access and permissions](docs/access.md)
@@ -260,9 +260,9 @@ Coding agents can use `hexa` directly. Installing the
 [`openhexa-companion` skill](skills/openhexa-companion/) gives the agent context on
 OpenHEXA's data model, local testing with `hexa local run`, and workspace workflows.
 
-Download `openhexa-companion.zip` from the
-[latest release](https://github.com/yannforget/openhexa-companion/releases/latest) and
-extract it into your agent's skills directory (for example
+Download
+[`openhexa-companion.zip`](https://github.com/yannforget/openhexa-companion/releases/latest/download/openhexa-companion.zip)
+and extract it into your agent's skills directory (for example
 `~/.claude/skills/openhexa-companion` for Claude Code, or
 `.agents/skills/openhexa-companion` in a project).
 

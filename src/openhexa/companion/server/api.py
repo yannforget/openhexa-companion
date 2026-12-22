@@ -46,7 +46,13 @@ from openhexa.companion import (
     OpenHexaError,
     User,
 )
-from openhexa.companion.server.config import DEFAULT_LEVEL, PRESETS, SKILL_URL, Config, Level
+from openhexa.companion.server.config import (
+    DEFAULT_LEVEL,
+    PRESETS,
+    SKILL_DOWNLOAD_URL,
+    Config,
+    Level,
+)
 from openhexa.companion.server.store import (
     SESSION_LIFETIME,
     ActiveCliSession,
@@ -619,7 +625,7 @@ async def _account_payload(config: Config, store: Store, session: Session | None
             "openhexa_host": urlsplit(config.openhexa_url).netloc,
             "openhexa_url": config.openhexa_url,
             "mcp_url": config.mcp_url,
-            "skill_url": SKILL_URL,
+            "skill_url": SKILL_DOWNLOAD_URL,
             "version": version("openhexa-companion"),
         },
         "default_preset": DEFAULT_LEVEL.value,

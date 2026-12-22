@@ -6,9 +6,11 @@ interface CopyButtonProps extends Pick<ButtonProps, "variant" | "size"> {
   value: string;
   /** What is copied, for screen readers. */
   label: string;
+  /** Show only the icon, until there is a result to tell. */
+  compact?: boolean;
 }
 
-export function CopyButton({ value, label, variant, size }: CopyButtonProps) {
+export function CopyButton({ value, label, compact = false, variant, size }: CopyButtonProps) {
   const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
 
   async function handleCopy() {
@@ -29,10 +31,11 @@ export function CopyButton({ value, label, variant, size }: CopyButtonProps) {
       variant={variant}
       size={size}
       aria-label={`${text} ${label}`}
+      title={compact ? text : undefined}
       onClick={handleCopy}
     >
       {state === "copied" ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-      {text}
+      {(!compact || state !== "idle") && text}
     </Button>
   );
 }
